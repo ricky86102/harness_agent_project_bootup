@@ -7,6 +7,7 @@ Use a loop for unattended work on one user-approved phase. Starting the next pha
 ### Plan and approval
 
 - The task ledger is part of the active plan. Link to it from the plan.
+- The planner lists nonstandard tests and acceptance fixtures in the `weaken_acceptance` gate. The reviewer checks the list for omissions.
 - Start the phase worktree and scaffold the ledger with `python tools/phase.py start <slug> --loop`.
 - Use `python tools/loop.py plan` for a candidate ledger and an independent critique. See [Model Routing](model-routing.md) for the two advisory roles.
 - The session model owns the phase plan and adopts the revision reviewed by `loop-reviewer` after `loop-planner` drafts it.

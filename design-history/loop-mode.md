@@ -236,3 +236,12 @@ phase-branch commits run it too (today `git_guard.py` skips `run_checks()` on ph
 3. Planning: independent `loop-planner` and `loop-reviewer` agents, in v1.
 4. Report shows outcomes and evidence; no diff sampling.
 5. (round 3) Strict isolation: no OS sandbox, no run. Driver commands run in `codex sandbox`.
+
+## Post-Convergence Decisions (user, during implementation)
+
+1. Tests that need temporary git repos run in the Claude session, not inside the Codex sandbox; Codex does not request escalation.
+2. `weaken_acceptance`: `phase.py start --loop` pre-fills existing conventionally named tests; the planner must add nonstandard tests and
+   acceptance fixtures; the gate fires when a file that existed at the attempt's base SHA and matches the globs is modified or deleted;
+   files the task creates do not trigger it; the reviewer checks the globs for omissions.
+3. `approved_at` requires a timezone offset. `start --loop` refuses when a ledger already exists.
+4. The live `PAUSE` flag lives in the driver records directory (outside the worktree), set by `python tools/loop.py pause`.

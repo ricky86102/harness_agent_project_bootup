@@ -69,12 +69,8 @@ class Snapshot:
             if (root / MANIFEST).exists():
                 paths.append(root / MANIFEST)
             paths += sorted((root / 'docs').rglob('*.md'))
-            # The bootstrap toolkit ships these entrypoints under their generated names plus .tmpl.
-            toolkit_template = root.name == 'template' and (root.parent / 'bootstrap_harness.py').is_file()
             for path in paths:
                 name = path.relative_to(root).as_posix()
-                if toolkit_template and name in ('AGENTS.md', 'CLAUDE.md'):
-                    path = path.with_suffix('.md.tmpl')
                 if path.is_file():
                     self.texts[name] = path.read_text(encoding='utf-8-sig')
             self.paths = set(self.texts)
@@ -82,7 +78,7 @@ class Snapshot:
     def exists(self, name):
         if self.staged:
             return name in self.paths or any(p.startswith(name.rstrip('/') + '/') for p in self.paths)
-        return name in self.paths or (self.root / name).exists()
+        return (self.root / name).exists()
 
 def headings(text):
     result, fence, offset = [], None, 0

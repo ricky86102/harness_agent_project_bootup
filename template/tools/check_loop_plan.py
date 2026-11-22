@@ -125,9 +125,10 @@ def validate_approval(data):
     try:
         if not isinstance(stamp, str) or not re.match(r'^\d{4}-\d\d-\d\d[Tt ]\d\d', stamp):
             raise ValueError
-        datetime.fromisoformat(stamp)
+        if not re.search(r'(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$', stamp) or datetime.fromisoformat(stamp).utcoffset() is None:
+            raise ValueError
     except ValueError:
-        errors.append('approved_at must be an ISO 8601 timestamp')
+        errors.append('approved_at must be an ISO 8601 timestamp with a timezone offset')
     for key in ('plan_sha256', 'ledger_sha256'):
         if not isinstance(data.get(key), str) or not re.fullmatch('[0-9a-fA-F]{64}', data[key]):
             errors.append(f'{key} must be 64 hexadecimal characters')

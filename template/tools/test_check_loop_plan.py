@@ -111,13 +111,17 @@ class SchemaTest(unittest.TestCase):
 
     def test_approval_fields(self):
         self.assertEqual(loop.validate_approval(approval()), [])
+        for offset in ('+08:00', '-03:30'):
+            self.assertEqual(loop.validate_approval(dict(approval(), approved_at='2026-11-22T12:34:56' + offset)), [])
         self.assertIn('object', loop.validate_approval([])[0])
         for key in approval():
             data = approval()
             del data[key]
             self.assertIn(key, '\n'.join(loop.validate_approval(data)))
         for key, value in [('approved_by', ' '), ('approved_at', 'yesterday'), ('approved_at', '2026-02-30T12:00Z'),
-                           ('approved_at', '2026-11-22'), ('plan_sha256', '0' * 63), ('ledger_sha256', 'z' * 64)]:
+                           ('approved_at', '2026-11-22'), ('approved_at', '2026-11-22T12:34:56'),
+                           ('approved_at', '2026-11-22T12:34:56+0830'), ('approved_at', '2026-11-22T12:34:56+08:60'),
+                           ('plan_sha256', '0' * 63), ('ledger_sha256', 'z' * 64)]:
             with self.subTest(key=key, value=value):
                 self.assertIn(key, '\n'.join(loop.validate_approval(dict(approval(), **{key: value}))))
 
