@@ -196,19 +196,20 @@ def classify_changes(phase, base, files, *, protected, gates, ignored_before, de
     return changed, 'scope' if outside else '', sorted(outside)
 
 
-def rollback(phase, base, evidence, ignored_before=None):
+def rollback(phase, base, evidence, ignored_before=None, *, save_contents=True):
     # Save every layer before touching the worktree. Retain the original evidence on restart.
-    for name, refs in [('committed', [base, 'HEAD']), ('staged', ['--cached', 'HEAD']), ('unstaged', [])]:
-        patch = docs.git(phase, 'diff', '--binary', '--no-ext-diff', '--no-textconv', *refs, '--')
-        dest = evidence / (name + '.patch')
-        if patch and not dest.exists():
-            atomic_write(dest, patch)
+    if save_contents:
+        for name, refs in [('committed', [base, 'HEAD']), ('staged', ['--cached', 'HEAD']), ('unstaged', [])]:
+            patch = docs.git(phase, 'diff', '--binary', '--no-ext-diff', '--no-textconv', *refs, '--')
+            dest = evidence / (name + '.patch')
+            if patch and not dest.exists():
+                atomic_write(dest, patch)
     names = set(git_paths(phase, 'ls-files', '--others', '--exclude-standard', '-z'))
     if ignored_before is not None:
         names.update(ignored_paths(phase))
         names.difference_update(ignored_before)
     archive = evidence / 'untracked.zip'
-    if names and not archive.exists():
+    if save_contents and names and not archive.exists():
         tmp = archive.with_suffix('.tmp')
         with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as files:
             for name in sorted(names):

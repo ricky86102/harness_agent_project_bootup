@@ -23,6 +23,8 @@ Owner of Codex role mapping and enforcement. Apply [Model Routing](../model-rout
 ### Budgets and Enforcement
 
 - Interactive role budgets are behavioral. The loop launcher selects a read-only sandbox for its advisory roles.
+- Loop isolation requires a Codex CLI with working sandbox and MCP controls (validated flags on 0.171.0). Workers and advisors run with network, web search and MCP disabled.
+- The native Windows sandbox does not block raw network connections, so loop admission refuses there; run loops inside WSL2, Linux or macOS.
 - Git hooks still enforce commits and pushes. Claude hook payloads cannot be reused as Codex enforcement without an adapter.
 - `agents.enabled` is a documented setting; feature-list output alone does not verify dispatch. Confirm tool availability in the target session.
 

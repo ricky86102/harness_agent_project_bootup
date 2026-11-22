@@ -13,6 +13,8 @@ import check_loop_plan as schema
 from loop_hosts import HostAdapter, HostUnavailable, resolve_role
 from loop_planning import adopt, plan
 from loop_process import Stopped, supervised
+from loop_sandbox import CodexSandboxRunner
+from loop_secrets import staged_findings
 from loop_records import (LoopError, PhaseRecords, approve, atomic_write, classify_changes, clean, digest,
                           flush_log, ignored_paths, inheritance_candidates, inputs, json_bytes, locked, now,
                           rollback, trailer_commit, validate_snapshot)
@@ -83,9 +85,9 @@ def denial_records(evidence, result):
             yield {'tool': '', 'target': '', 'reason': 'malformed denial record'}
 
 
-def initialize(records):
+def initialize(records, paths=None):
     phase = records.phase
-    paths = inputs(phase)
+    paths = paths or inputs(phase)
     blobs = {name: path.read_bytes() for name, path in paths.items()}
     ledger, _ = validate_snapshot(blobs)
     if not clean(phase):
@@ -215,6 +217,8 @@ class Driver:
                   'evidence': 'evidence/' + attempt_id}
         evidence = self.directory / record['evidence']
         evidence.mkdir()
+        if hasattr(self.host, 'prepare_worker'):
+            self.host.prepare_worker(self.phase, evidence, self.directory.parent, self.ledger['protected'])
         atomic_write(evidence / 'prompt.txt', prompt.encode('utf-8'))
         if waiting:
             p['resumes'] = p.get('resumes', 0) + 1
@@ -442,6 +446,11 @@ class Driver:
 
     def commit(self, record):
         git('add', '-A', cwd=self.phase)
+        findings = staged_findings(self.phase)
+        if findings:
+            atomic_write(self.directory / record['evidence'] / 'secret-scan.json', json_bytes(findings))
+            record['gate'] = 'external_decision'
+            return 'blocked'
         result = subprocess.run(['git', 'commit', '--allow-empty', '-m', 'loop: ' + record['task'],
                                  '-m', 'Attempt-Id: ' + record['attempt_id']], cwd=self.phase,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')
@@ -458,7 +467,8 @@ class Driver:
         if reason:
             record['rollback_reason'] = reason
             self.save()
-            rollback(self.phase, record['base'], evidence, record.get('ignored_before'))
+            rollback(self.phase, record['base'], evidence, record.get('ignored_before'),
+                     save_contents=not (evidence / 'secret-scan.json').exists())
             status = 'failed' if p['attempts'] >= task['max_attempts'] else 'todo'
             previous = [reason]
             if valid_result(result, task['id'], self.ledger['commands']):
@@ -510,6 +520,8 @@ class Driver:
         evidence = self.directory / record['evidence']
         result_path = evidence / 'result.json'
         result = json.loads(result_path.read_bytes()) if result_path.exists() else None
+        if (evidence / 'secret-scan.json').is_file():
+            record.update(gate='external_decision', rollback_reason='blocked')
         if 'rollback_reason' in record:
             self.finish(task, record, result, record['rollback_reason'])
             if 'host_error' in record:
@@ -546,14 +558,29 @@ def drive(phase, *, resume=False, runner=None, host=None, settings=None):
     phase = Path(phase).resolve()
     if Path(__file__).resolve().is_relative_to(phase):
         raise LoopError('driver is inside the phase worktree')
-    if runner is None or not runner.self_test():
-        raise LoopError('isolation unavailable')
+    use_cli = runner is None
+    if use_cli:
+        runner = CodexSandboxRunner(phase)
     records = PhaseRecords(phase)
     with locked(records.control / 'lock'):
-        directory = records.current() if resume else initialize(records)
+        paths = None
+        if use_cli:
+            if resume:
+                runner.ledger_path = records.current() / 'tasks.json'
+            else:
+                paths = inputs(phase)
+                runner.ledger_path = paths['tasks.json']
+        if not runner.self_test():
+            raise LoopError('isolation unavailable: ' + (getattr(runner, 'error', '') or 'self-test failed'))
+        directory = records.current() if resume else initialize(records, paths)
         with locked(directory / 'lock'):
             driver = Driver(records, directory, host, runner, settings)
             try:
+                if getattr(runner, 'protection', None):
+                    driver.state['in_worktree_protection'] = runner.protection
+                    driver.save()
+                if hasattr(driver.host, 'prepare'):
+                    driver.host.prepare()
                 return driver.execute()
             except HostUnavailable as error:
                 driver.stop('paused', str(error))

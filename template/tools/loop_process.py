@@ -37,6 +37,8 @@ def adapter_child(channel, method, args):
         payload = json.dumps(['result', method(*args)], ensure_ascii=False)
     except HostUnavailable as error:
         payload = json.dumps(['unavailable', str(error)])
+    except subprocess.TimeoutExpired:
+        payload = json.dumps(['stopped', 'timeout'])
     except Exception as error:
         payload = json.dumps(['error', f'{type(error).__name__}: {error}'])
     channel.send_bytes(payload.encode('utf-8'))
@@ -123,6 +125,8 @@ def supervised(method, args, pause, timeout, pulse=None):
                     remaining()
                     if kind == 'unavailable':
                         raise HostUnavailable(value)
+                    if kind == 'stopped':
+                        raise Stopped(value)
                     if kind == 'error':
                         raise Stopped('adapter error: ' + value)
                     return value

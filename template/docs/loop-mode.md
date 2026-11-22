@@ -17,7 +17,9 @@ Use a loop for unattended work on one user-approved phase. Starting the next pha
 ### Execution and gates
 
 - Use `python tools/loop.py run` or `python tools/loop.py resume` from the main worktree with `--phase <worktree>`. Inspect progress with `python tools/loop.py status`.
-- Require a working OS sandbox for workers and driver-run commands. Refuse to run if isolation is unavailable.
+- Require OS isolation for workers and driver commands. On run and resume, refuse if the Codex sandbox self-test fails.
+- Probe protected worktree writes. Record blocked writes as enforced protection. In contained mode, classify after each worker and command, preserve evidence and roll back protected edits.
+- Reads remain a residual risk. Block network access, guard credential reads and scan staged additions. A secret match rolls back the attempt and pauses at `external_decision`.
 - The driver assigns one task per fresh worker attempt. The worker returns its claim and evidence. Only the driver commits verified work.
 - The driver must pass the task's acceptance command before marking it done and releasing its dependents.
 - Only the user may authorize crossing a hard gate. Pause on gate evidence. Give an unsupported block one fresh retry with its evidence. Pause if the same gate is claimed again.

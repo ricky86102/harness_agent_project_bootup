@@ -221,13 +221,16 @@ class LoopUnitTest(unittest.TestCase):
 
     def test_cli_isolation_and_driver_location(self):
         phase = Path(__file__).with_name('example-phase')
-        for name in ('run', 'resume'):
-            with self.subTest(name=name), contextlib.redirect_stderr(io.StringIO()) as stderr:
-                self.assertEqual(loop.main([name, '--phase', str(phase)]), 1)
-                self.assertIn('isolation unavailable', stderr.getvalue())
-        runner = TestRunner()
-        with patch.object(runner, 'self_test', return_value=False), self.assertRaisesRegex(loop.LoopError, 'isolation unavailable'):
-            loop.drive(phase, runner=runner)
+        with patch.object(loop, 'PhaseRecords'), patch.object(loop, 'locked'), patch.object(loop, 'inputs'), \
+                patch.object(loop, 'CodexSandboxRunner') as factory, patch.object(loop, 'Driver') as driver:
+            factory.return_value.self_test.return_value = False
+            factory.return_value.error = 'network reachable'
+            for name in ('run', 'resume'):
+                with self.subTest(name=name), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    self.assertEqual(loop.main([name, '--phase', str(phase)]), 1)
+                    self.assertIn('isolation unavailable: network reachable', stderr.getvalue())
+            self.assertEqual(factory.return_value.self_test.call_count, 2)
+            driver.assert_not_called()
         with self.assertRaisesRegex(loop.LoopError, 'inside the phase worktree'):
             loop.drive(Path(loop.__file__).resolve().parents[1])
 
@@ -422,6 +425,43 @@ class LoopRepoTest(unittest.TestCase):
         self.assertEqual(self.git('status', '--porcelain'), '')
         with zipfile.ZipFile(self.evidence(self.log()[0]) / 'untracked.zip') as archive:
             self.assertEqual(archive.read('src/file'), b'evidence')
+
+    def test_secret_in_staged_attempt_blocks_before_commit_and_rolls_back(self):
+        base = self.register()
+        state = self.drive([step(edits={'src/settings': 'password=' + 'example' * 3})])
+        task_state = state['tasks']['one']
+        self.assertEqual((state['status'], task_state['status'], task_state['gate']), ('paused', 'blocked', 'external_decision'))
+        self.assertEqual(self.git('rev-parse', 'HEAD'), base)
+        self.assertEqual(self.git('status', '--porcelain'), '')
+        evidence = self.evidence(self.log()[0])
+        self.assertEqual(json.loads((evidence / 'secret-scan.json').read_bytes()),
+                         [{'line': 1, 'path': 'src/settings', 'pattern': 'password assignment'}])
+        self.assertFalse((evidence / 'staged.patch').exists())
+
+    @unittest.skipUnless(shutil.which('codex'), 'Codex CLI missing')
+    def test_real_codex_sandbox_in_linked_worktree(self):
+        (self.phase / 'AGENTS.md').write_text('protected probe target')
+        self.records.root.mkdir(exist_ok=True)
+        runner = loop.CodexSandboxRunner(self.phase)
+        passed = runner.self_test()
+        if not passed and 'CreateRestrictedToken failed: 87' in runner.error:
+            self.skipTest('nested Windows sandbox unavailable')
+        if os.name == 'nt':
+            # Measured on codex-cli 0.171.0: raw TCP egress is not blocked natively, so strict admission refuses.
+            # A project under %TEMP% can also be unreadable inside the sandbox; either way admission must refuse.
+            self.assertFalse(passed)
+            self.assertTrue(runner.error)
+            self.assertFalse(list(self.phase.glob('.harness-probe-*')))
+            return
+        self.assertTrue(passed, runner.error)
+        self.assertIn(runner.protection, ('enforced', 'contained'))
+        script = self.phase / 'print one argument.py'
+        script.write_text('import sys\nprint(sys.argv[1])\nsys.exit(7)')
+        code, output = runner.run(command(sys.executable, str(script), 'quoted & argument'), self.phase, 15)
+        self.assertEqual(code, 7)
+        self.assertIn('quoted & argument', output)
+        self.assertEqual((self.phase / 'AGENTS.md').read_text(), 'protected probe target')
+        self.assertFalse(list(self.phase.glob('.harness-probe-*')))
 
     def test_malformed_breaker_escalation_and_unpause(self):
         self.register(consecutive_failures=2)

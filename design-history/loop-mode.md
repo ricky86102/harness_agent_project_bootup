@@ -249,3 +249,7 @@ phase-branch commits run it too (today `git_guard.py` skips `run_checks()` on ph
    (`spec`, `files`, `accept`, `deps`, `tier`) is unchanged, whose `Attempt-Id:` commit is on the phase branch, and whose deps also inherit;
    the driver reruns their `accept` before the first launch, and any failure resets that task and its dependents to `todo`.
 6. A blocked claim that exhausts `max_attempts` ends as `blocked` (the user decides), not `failed`.
+7. Correction to the Safety measurements: on native Windows `codex sandbox` (codex-cli 0.171.0) blocks network only by setting
+   `HTTP(S)_PROXY=http://127.0.0.1:9`; raw TCP to `1.1.1.1:443` connects, in both unelevated and elevated modes. Elevated mode also denies
+   reads of `~/.ssh` and `~/.codex/auth.json`. User decision: stay strict; loop admission refuses on native Windows; run inside WSL2, Linux or macOS
+   (to be verified there before claiming support).

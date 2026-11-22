@@ -28,23 +28,30 @@ class AdapterTest(unittest.TestCase):
                     advisory = role in hosts.ADVISORS
                     effort = 'high' if advisory else 'medium'
                     self.assertEqual((definition.model, definition.effort), (model, effort))
-                    settings = Path('loop-settings.json').resolve()
+                    settings = hosts.ROOT / '.claude/loop-settings.json'
                     adapter = hosts.HostAdapter(host, settings)
 
                     def fake(cmd, **kwargs):
                         self.assertEqual(kwargs['cwd'], phase)
-                        self.assertEqual(kwargs['input'], 'task slice')
                         self.assertEqual(kwargs['timeout'], 45)
+                        if cmd[1:3] == ['mcp', 'list']:
+                            enabled = 'mcp_servers.example.enabled=false' not in cmd
+                            return subprocess.CompletedProcess(cmd, 0, json.dumps([{'name': 'example', 'enabled': enabled}]), '')
+                        self.assertEqual(kwargs['input'], 'task slice')
                         self.assertNotIn('resume', cmd)
                         self.assertNotIn('fork', cmd)
                         if host == 'claude':
                             for flag, value in [('--model', model), ('--effort', effort), ('--permission-mode', 'dontAsk'),
-                                                ('--settings', str(settings)), ('--max-turns', str(definition.max_turns)),
+                                                ('--settings', str(settings if advisory else adapter.worker_settings)),
+                                                ('--max-turns', str(definition.max_turns)),
                                                 ('--output-format', 'json')]:
                                 self.assertEqual(cmd[cmd.index(flag) + 1], value)
                             self.assertIn('-p', cmd)
                             self.assertIn('--strict-mcp-config', cmd)
                             self.assertIn('--no-session-persistence', cmd)
+                            if not advisory:
+                                self.assertEqual(kwargs['env']['HARNESS_LOOP'], '1')
+                                self.assertEqual(kwargs['env']['HARNESS_LOOP_DENIALS'], str(Path(tmp) / 'denials.jsonl'))
                             for flag in ('--tools', '--allowedTools'):
                                 self.assertEqual(set(cmd[cmd.index(flag) + 1].split(',')),
                                                  set(hosts.READ_TOOLS if advisory else hosts.WORK_TOOLS))
@@ -55,6 +62,9 @@ class AdapterTest(unittest.TestCase):
                             self.assertEqual(cmd[cmd.index('--sandbox') + 1], 'read-only' if advisory else 'workspace-write')
                             self.assertEqual(cmd[cmd.index('-m') + 1], model)
                             self.assertIn('model_reasoning_effort=' + effort, cmd)
+                            for option in ('sandbox_workspace_write.network_access=false', 'web_search="disabled"',
+                                           'features.apps=false', 'features.plugins=false', 'mcp_servers.example.enabled=false'):
+                                self.assertIn(option, cmd)
                             schema_path = Path(cmd[cmd.index('--output-schema') + 1])
                             if not advisory:
                                 self.assertEqual(schema_path, hosts.WORKER_SCHEMA)
@@ -71,10 +81,12 @@ class AdapterTest(unittest.TestCase):
                         self.assertIn(f'{definition.tool_budget} tool calls', instructions)
                         return subprocess.CompletedProcess(cmd, 0, '{}', '')
 
-                    with patch.object(hosts, 'executable_for', return_value=['fake']), \
+                    with tempfile.TemporaryDirectory() as tmp, patch.object(hosts, 'executable_for', return_value=['fake']), \
                             patch.object(subprocess, 'run', side_effect=fake) as run:
+                        if host == 'claude' and not advisory:
+                            adapter.prepare_worker(phase, Path(tmp), Path(tmp).parent, ['tools/**'])
                         adapter.launch(role, model, effort, 'task slice', phase, 45)
-                        run.assert_called_once()
+                        self.assertEqual(run.call_count, 1 if host == 'claude' else 3)
 
     def test_role_missing_from_mapping_or_budget_or_requested_model_unavailable(self):
         for engine in self.PINS:

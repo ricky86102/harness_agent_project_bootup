@@ -4,13 +4,16 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 
 from doc_review import headless_env
-from loop_records import LoopError
+from loop_records import LoopError, atomic_write, json_bytes
+from loop_sandbox import WORKSPACE_FLAGS
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKER_SCHEMA = Path(__file__).with_name('loop_result.schema.json')
@@ -70,6 +73,8 @@ def resolve_role(host, role, root=ROOT):
         thresholds = {key: config[key] for key in ('warn_at', 'repeat_limit', 'same_file_edits', 'read_streak')}
         instructions = (body.strip() + f'\n\nLoop launch ({name}). Stop tooling at {budget} tool calls or a stuck '
                         f'threshold. Step budget settings: {json.dumps(thresholds)}.')
+        if host == 'codex':
+            instructions += '\nNever read credential stores, private keys or .env files.'
         if role not in ADVISORS:
             instructions += ('\nFor this loop launch, replace the interactive text report with the worker JSON '
                              'result. Copy the task id. A blocked result needs a gate, evidence and a question. '
@@ -156,19 +161,103 @@ def codex_events(stdout):
     return (turns, len(items), errors) if stream else (None, None, errors)
 
 
+def claude_path(path):
+    """File permission rules use // from the filesystem root and /c/ on Windows."""
+    name = path.as_posix()
+    if re.match(r'^[A-Za-z]:/', name):
+        name = name[0].lower() + name[2:]
+    return '//' + name.lstrip('/')
+
+
+def worker_settings(cwd, evidence, records, protected, settings=None):
+    policy = json.loads((ROOT / '.claude/loop-settings.json').read_bytes())
+    # Accept the loop template and additional denies. Arbitrary settings can
+    # change the hook environment, working directories or the sandbox itself.
+    custom = json.loads(settings.read_bytes()) if settings else {}
+    if not isinstance(custom, dict) or custom.keys() - policy.keys():
+        raise HostUnavailable('host unavailable: unsupported Claude loop settings')
+    for field, options in custom.items():
+        if not isinstance(options, dict) or any(value != policy[field].get(key)
+                for key, value in options.items() if (field, key) != ('permissions', 'deny')):
+            raise HostUnavailable(f'host unavailable: incompatible loop settings in {field}')
+    extra = custom.get('permissions', {}).get('deny', [])
+    if not isinstance(extra, list) or not all(isinstance(rule, str) for rule in extra):
+        raise HostUnavailable('host unavailable: invalid Claude deny rules')
+    deny = list(dict.fromkeys(extra + policy['permissions']['deny']))
+    deny.extend([f'Read({claude_path(records)})', f'Read({claude_path(records)}/**)'])
+    for pattern in protected:
+        target = claude_path(cwd) + '/' + pattern
+        deny.extend([f'Edit({target})', f'Write({target})'])
+    policy['permissions']['deny'] = deny
+    # A contained worktree may still hold an edited guard at hook time.
+    python = shlex.quote(Path(sys.executable).as_posix())
+    guard = shlex.quote((ROOT / 'tools/agent_guard.py').as_posix())
+    policy['hooks'] = {'PreToolUse': [{'matcher': 'Bash|PowerShell|Read|Edit|Write', 'hooks': [
+        {'type': 'command', 'shell': 'bash', 'command': f'{python} -E -s {guard}', 'timeout': 30}]}]}
+    dest = evidence / 'loop-settings.json'
+    atomic_write(dest, json_bytes(policy))
+    return dest
+
+
+def codex_isolation(executable, cwd, env, timeout):
+    flags = [*WORKSPACE_FLAGS, '-c', 'web_search="disabled"', '-c', 'features.apps=false',
+             '-c', 'features.plugins=false', '-c', 'mcp_servers={}']
+
+    def enabled_servers():
+        listing = subprocess.run([*executable, 'mcp', 'list', '--json', *flags], cwd=cwd, env=env,
+                                 capture_output=True, encoding='utf-8', errors='replace', timeout=timeout, check=True)
+        servers = json.loads(listing.stdout)
+        if not isinstance(servers, list) or any(type(s['enabled']) is not bool for s in servers):
+            raise ValueError('invalid MCP server list')
+        return [s['name'] for s in servers if s['enabled']]
+
+    # An empty TOML table can still inherit servers from other config layers.
+    try:
+        active = enabled_servers()
+        for name in active:
+            if not isinstance(name, str) or not re.fullmatch(r'[\w-]+', name):
+                raise ValueError('unsupported MCP server id')
+            flags.extend(['-c', f'mcp_servers.{name}.enabled=false'])
+        if active and enabled_servers():
+            raise ValueError('MCP servers are still enabled')
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+        raise HostUnavailable('host unavailable: cannot confirm MCP isolation') from error
+    return flags
+
+
 class HostAdapter:
     def __init__(self, host, settings=None):
         if host not in MAPPINGS:
             raise HostUnavailable(f'host unavailable: {host}')
         self.host = host
         self.settings = Path(settings).resolve() if settings else None
+        self.worker_settings = None
+        self.worker_env = {}
+
+    def prepare(self):
+        if self.host == 'claude':
+            try:
+                version = subprocess.run([*executable_for('claude'), '--version'], capture_output=True,
+                                         text=True, timeout=10, check=True).stdout
+                match = re.match(r'(\d+)\.(\d+)\.(\d+)\b', version.strip())
+                if not match or tuple(map(int, match.groups())) < (2, 1, 314):
+                    raise ValueError(version.strip())
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                raise HostUnavailable(f'host unavailable: Claude Code 2.1.314+ required: {error}') from error
+
+    def prepare_worker(self, cwd, evidence, records, protected):
+        if self.host == 'claude':
+            self.worker_settings = worker_settings(cwd, evidence, records, protected, self.settings)
+            self.worker_env = {'HARNESS_LOOP': '1', 'HARNESS_LOOP_ROOT': str(cwd),
+                               'HARNESS_LOOP_PROTECTED': json.dumps(protected),
+                               'HARNESS_LOOP_DENIALS': str(evidence / 'denials.jsonl')}
 
     def launch(self, role, model, effort, prompt, cwd, timeout):
         definition = resolve_role(self.host, role)
         if (model, effort) != (definition.model, definition.effort):
             raise HostUnavailable(f'host unavailable: {role} pins {definition.model}/{definition.effort}')
         executable = executable_for(self.host)
-        env = headless_env(os.environ)
+        env = headless_env(os.environ) | self.worker_env
         with tempfile.TemporaryDirectory(prefix='loop-host-') as tmp:
             output = Path(tmp) / 'last-message.json'
             schema = WORKER_SCHEMA
@@ -176,19 +265,22 @@ class HostAdapter:
                 schema = Path(tmp) / 'schema.json'
                 schema.write_text(json.dumps(ADVISORY_SCHEMAS[role]), encoding='utf-8')
             if self.host == 'claude':
-                if not definition.read_only and self.settings is None:
+                if not definition.read_only and self.worker_settings is None:
                     raise HostUnavailable('host unavailable: Claude workers require loop settings')
                 tools = ','.join(definition.tools)
                 cmd = [*executable, '-p', '--output-format', 'json', '--model', model, '--effort', effort,
-                       '--max-turns', str(definition.max_turns), '--settings', str(self.settings or '{}'),
+                       '--max-turns', str(definition.max_turns), '--settings', str(self.worker_settings or self.settings or '{}'),
                        '--permission-mode', 'dontAsk', '--tools', tools, '--allowedTools', tools,
                        '--strict-mcp-config', '--no-session-persistence', '--json-schema',
                        schema.read_text(encoding='utf-8'), '--append-system-prompt', definition.instructions]
                 if definition.read_only:
                     cmd.append('--restricted')
+                else:
+                    cmd.extend(['--setting-sources', ''])
             else:
                 mode = 'read-only' if definition.read_only else 'workspace-write'
                 cmd = [*executable, '-a', 'never', 'exec', '-C', str(cwd), '--ephemeral', '--json', '--sandbox', mode,
+                       *codex_isolation(executable, cwd, env, timeout),
                        '-m', model, '-c', f'model_reasoning_effort={effort}', '-c',
                        'developer_instructions=' + json.dumps(definition.instructions, ensure_ascii=False),
                        '--output-schema', str(schema), '-o', str(output), '-']
@@ -208,6 +300,7 @@ class HostAdapter:
                 envelope = json.loads(run.stdout)
             except ValueError:
                 envelope = {}
+                detail += ' ' + run.stdout
             if isinstance(envelope, dict):
                 text = envelope.get('result', '')
                 failed |= bool(envelope.get('is_error') or str(envelope.get('subtype', '')).startswith('error'))

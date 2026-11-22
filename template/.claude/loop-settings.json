@@ -1,0 +1,12 @@
+{
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "network": {"allowedDomains": []}
+  },
+  "permissions": {
+    "blockWritesOutsideWorkingDirectories": true,
+    "deny": ["WebFetch", "WebSearch", "mcp__*"]
+  }
+}
