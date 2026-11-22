@@ -9,6 +9,8 @@ Owner of shared tier, escalation and budget rules. Resolve roles through the act
 - The session model owns architecture, plans, the roadmap and acceptance. It never delegates them.
 - Acceptance: rerun the verification commands and read the diff yourself. A subagent report is a claim, not evidence.
 - Subagents never delegate further.
+- In [Loop Mode](loop-mode.md), `loop-planner` drafts a candidate ledger and `loop-reviewer` critiques it. Both advise only.
+- The session model adopts the exact reviewed revision and submits it to the user for approval.
 
 ### Tier Rules (first match wins)
 

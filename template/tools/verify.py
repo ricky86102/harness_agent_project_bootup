@@ -28,6 +28,7 @@ def run_command(cmd, name):
 def main():
     # 1. Documentation budget and planning invariants (working tree)
     run_command([sys.executable, "tools/check_docs.py"], "Documentation check")
+    run_command([sys.executable, "tools/check_loop_plan.py"], "Loop ledger check")
     # 2. Architectural boundary check
     run_command([sys.executable, "tools/check_architecture.py"], "Architecture boundary check")
     # 3. Harness regression tests (tools/test_*.py)

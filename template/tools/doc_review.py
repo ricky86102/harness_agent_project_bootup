@@ -94,13 +94,19 @@ def build_prompt(frame, rubric_text, owners_text, files, diff, nonce=None):
     sections = '\n\n'.join(f'<<<{name} {nonce}\n{body.strip()}\n{name} {nonce}>>>' for name, body in parts)
     return frame.replace('@@SECTIONS@@', sections)
 
-def select_engine(env, configured, available):
-    if configured in ENGINES:
-        return configured
+def session_engine(env):
     if env.get('CLAUDECODE'):
         return 'claude'
     if any(key.startswith('CODEX_') for key in env):
         return 'codex'
+    return None
+
+def select_engine(env, configured, available):
+    if configured in ENGINES:
+        return configured
+    current = session_engine(env)
+    if current:
+        return current
     for engine in ENGINES:
         if available(engine):
             return engine

@@ -13,6 +13,7 @@ Navigation only. Consult on demand; do not load documents in bulk. Reading trigg
 | Hosts (role mapping, skills, MCP) | [Host Policies](hosts/README.md) |
 | Documentation Policy | [Documentation Policy](documentation-policy.md) |
 | Autonomous Mode | [Autonomous Mode](autonomous-mode.md) |
+| Unattended phase loop | [Loop Mode](loop-mode.md) |
 | Test Responsibilities | [Test Responsibilities](../tests/README.md) |
 
 ## Records

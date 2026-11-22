@@ -1,15 +1,22 @@
 """Phase workflow: one git worktree per roadmap phase, squash-merged to the main branch as one commit.
 
-  python tools/phase.py start <slug>        create phase/<N>-<slug> in a sibling worktree (N = roadmap Current Phase)
+  python tools/phase.py start <slug> [--loop]  create a phase worktree, optionally with an empty task ledger
   python tools/phase.py status              show the phase branch and worktree
   python tools/phase.py finish "<summary>"  verify, squash-merge as "phase(<N>): <summary>", remove worktree and branch
 """
 import argparse
+import glob
+import json
+import os
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 
+import check_docs as docs
+from check_loop_plan import DEFAULT_BUDGET
+from doc_review import session_engine
 import git_guard as guard
 
 ROADMAP = 'docs/exec-plans/roadmap.md'
@@ -57,7 +64,57 @@ def clean(cwd, untracked=True):
     args = ['status', '--porcelain'] + ([] if untracked else ['--untracked-files=no'])
     return not git(*args, cwd=cwd)
 
-def start(slug, cwd):
+def existing_test(name):
+    path = PurePosixPath(name)
+    return (any(part in ('tests', 'test', '__tests__') for part in path.parts[:-1])
+            or path.name.startswith('test_') or path.stem.endswith(('_test', '.test', '.spec', 'Test', 'Tests')))
+
+def loop_plan(main, base):
+    """Select from the committed tree that will actually be checked out."""
+    entries = git('ls-tree', '-r', '-z', base, cwd=main).split('\0')
+    tracked = {}
+    for entry in filter(None, entries):
+        meta, name = entry.split('\t', 1)
+        tracked[name] = meta.split()[0]
+    plans = docs.active_plans(tracked)
+    if len(plans) != 1:
+        raise PhaseError(f'--loop requires exactly one active plan under {docs.ACTIVE_DIR} (found {len(plans)}).')
+    plan = plans[0]
+    if tracked[plan] not in ('100644', '100755'):
+        raise PhaseError(f'{plan}: active plan must be a regular file.')
+    directory = plan.removesuffix('.md')
+    for name in (directory, directory + '/tasks.json', directory + '/approval.json'):
+        if name in tracked:
+            raise PhaseError(f'{name} already exists; cannot scaffold a new ledger.')
+    tests = [glob.escape(name) for name in tracked if existing_test(name)]
+    return plan, tests
+
+def scaffold_loop(worktree, plan, tests):
+    plan_path = worktree / plan
+    ledger = plan_path.with_suffix('') / 'tasks.json'
+    data = {
+        'version': 1, 'plan': plan, 'host': session_engine(os.environ) or 'claude',
+        'budget': DEFAULT_BUDGET,
+        'protected': ['tools/**', '.githooks/**', '.claude/**', '.codex/**', '.agents/**', 'docs/exec-plans/**', 'AGENTS.md'],
+        'gates': {'core_invariant': ['ARCHITECTURE.md'], 'roadmap_direction': [ROADMAP],
+                  'weaken_acceptance': tests, 'delete_evidence': ['docs/exec-plans/completed/**', 'docs/archive/**']},
+        'commands': {}, 'checkpoints': {'every_done': 5, 'commands': [], 'rerun_done_accepts': True}, 'tasks': [],
+    }
+    ledger.parent.mkdir(exist_ok=True)
+    with ledger.open('x', encoding='utf-8', newline='\n') as file:
+        file.write(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
+    ledger_name = ledger.relative_to(worktree).as_posix()
+    text = plan_path.read_bytes().decode('utf-8')
+    records = next((start for level, title, start, _ in docs.headings(text) if (level, title) == (2, 'Records')), len(text))
+    if ledger_name not in docs.links_in(plan, text[:records]):
+        target = quote(ledger.relative_to(plan_path.parent).as_posix())
+        newline = '\r\n' if '\r\n' in text else '\n'
+        link = f'[Task ledger]({target})'
+        plan_path.write_bytes((text[:records].rstrip('\r\n') + newline * 2 + link + newline * 2 + text[records:]).encode('utf-8'))
+    git('add', '--', plan, ledger_name, cwd=worktree)
+    git('commit', '-m', 'loop: scaffold ledger', cwd=worktree)
+
+def start(slug, cwd, loop=False):
     if not SLUG.match(slug):
         raise PhaseError('slug must be lowercase words joined by hyphens, e.g. subtitle-pipeline.')
     main, branch = main_worktree(cwd)
@@ -66,10 +123,18 @@ def start(slug, cwd):
         raise PhaseError(f'one phase at a time; finish or remove {", ".join(existing)} first.')
     if not guard.head_exists(main):
         raise PhaseError('commit the initial scaffold on the main branch first.')
-    number = current_phase(git('show', f'HEAD:{ROADMAP}', cwd=main))
+    base = git('rev-parse', branch, cwd=main)
+    number = current_phase(git('show', f'{base}:{ROADMAP}', cwd=main))
+    if loop:
+        plan, tests = loop_plan(main, base)
     name = f'{PREFIX}{number}-{slug}'
     path = main.parent / f'{main.name}.worktrees' / f'phase-{number}-{slug}'
-    git('worktree', 'add', '-b', name, str(path), branch, cwd=main)
+    git('worktree', 'add', '-b', name, str(path), base, cwd=main)
+    if loop:
+        try:
+            scaffold_loop(path, plan, tests)
+        except (OSError, ValueError, PhaseError) as error:
+            raise PhaseError(f'loop scaffold failed in {path} on {name}. Inspect the worktree and finish the scaffold there.\n{error}') from error
     print(f'Phase {number} started on {name}\n  worktree: {path}\n'
           f'Work and commit only in that worktree. Finish with: python tools/phase.py finish "<summary>"')
 
@@ -132,7 +197,9 @@ def main(argv=None):
             pass
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
-    commands.add_parser('start').add_argument('slug')
+    begin = commands.add_parser('start')
+    begin.add_argument('slug')
+    begin.add_argument('--loop', action='store_true', help='scaffold a ledger for the active plan')
     commands.add_parser('status')
     end = commands.add_parser('finish')
     end.add_argument('summary')
@@ -141,7 +208,7 @@ def main(argv=None):
     cwd = Path.cwd()
     try:
         if args.command == 'start':
-            start(args.slug, cwd)
+            start(args.slug, cwd, args.loop)
         elif args.command == 'status':
             status(cwd)
         else:

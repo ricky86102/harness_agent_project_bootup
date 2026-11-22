@@ -8,7 +8,7 @@ Main branch (git config harness.mainBranch):
   - commit-msg: "phase(<N>): <summary>", concise;
   - pre-merge-commit: refuse merge commits (squash only).
 Runs branch (git config harness.runsBranch, default runs): runtime records, free-form commits.
-Every branch except runs: never stage the runs/ worktree path; staged document changes pass
+Every branch except runs: never stage the runs/ worktree path; validate staged loop ledgers and approvals; document changes pass
 tools/doc_review.py (LLM cleanliness review).
 pre-push: main receives only phase squash commits; main and runs never share history.
 """
@@ -83,9 +83,12 @@ def fail(errors, hint):
     print(f'[git_guard] {hint}', file=sys.stderr)
     return 1
 
-def run_checks():
+def run_checks(phase=False):
     top = git('rev-parse', '--show-toplevel')
-    for script, args in (('tools/check_docs.py', ['--staged']), ('tools/check_architecture.py', [])):
+    checks = [('tools/check_loop_plan.py', ['--staged'])]
+    if not phase:
+        checks.extend([('tools/check_docs.py', ['--staged']), ('tools/check_architecture.py', [])])
+    for script, args in checks:
         if subprocess.run([sys.executable, str(Path(top, script)), *args], cwd=top).returncode:
             return fail([f'{script} failed'], 'Fix the reported problems before committing.')
     return 0
@@ -110,7 +113,7 @@ def pre_commit():
         return fail([f'{branch or "HEAD"} stages runs worktree path {p}' for p in leaked],
                     f'Runtime records belong to the {runs_branch()} branch: python tools/runs.py record <id> "<summary>"')
     if branch not in protected_branches():
-        return review_docs()  # phase branches commit freely, but document changes are still reviewed
+        return run_checks(phase=True) or review_docs()
     if not head_exists():
         return run_checks()  # the first commit is the generated scaffold; its documents ship pre-reviewed
     if git_state('MERGE_HEAD'):

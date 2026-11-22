@@ -15,6 +15,7 @@ Owner of planning rules. `tools/check_docs.py` enforces the mechanical parts.
 - It opens with `Status:`, `Next Step:`, `Blockers:`, `Roadmap: Phase <N>`.
 - Then tasks, acceptance criteria (commands and thresholds) and the attempt budget, detailed enough for unattended `/goal` runs.
 - Long specs go in linked design docs; tasks and acceptance stay in the plan.
+- For a ledger accompanying the plan at `active/<plan-stem>/tasks.json`, see [Loop Mode](../loop-mode.md).
 
 ### Phase Handoff (one squash commit on the main branch)
 
