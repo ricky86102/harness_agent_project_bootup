@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import zipfile
 
@@ -156,6 +157,12 @@ def change_sets(phase, base):
     return changes
 
 
+def ignored_paths(phase):
+    # -uall expands ignored directories so a new sibling of an old cache file is visible.
+    entries = git_paths(phase, 'status', '--porcelain=v1', '-z', '--ignored', '--untracked-files=all', '--no-renames')
+    return sorted(entry[3:] for entry in entries if entry.startswith('!! '))
+
+
 def matches(path, pattern):
     parts, globs = path.split('/'), pattern.split('/')
 
@@ -169,32 +176,63 @@ def matches(path, pattern):
     return match(0, 0)
 
 
-def classify_changes(phase, base, files):
-    """B3 extends this hook with gate, protected-path and denial classification."""
+def classify_changes(phase, base, files, *, protected, gates, ignored_before, denials):
     layers = change_sets(phase, base)
+    if ignored_before is not None:
+        layers['ignored'] = set(ignored_paths(phase)).difference(ignored_before)
     changed = sorted(set().union(*layers.values()))
-    return changed, [path for path in changed if not any(matches(path, pattern) for pattern in files)]
+    base_paths = set()
+    if any(matches(name, glob) for name in changed for glob in gates.get('weaken_acceptance', [])):
+        base_paths = set(git_paths(phase, 'ls-tree', '-r', '--name-only', '-z', base))
+    for gate, globs in gates.items():
+        candidates = (name for name in changed if gate != 'weaken_acceptance' or name in base_paths)
+        targets = {name for name in candidates if any(matches(name, glob) for glob in globs)}
+        targets.update(d['target'] for d in denials if any(matches(d['target'], glob) for glob in globs))
+        if targets:
+            return changed, gate, sorted(targets)
+    outside = {name for name in changed if any(matches(name, glob) for glob in protected)
+               or not any(matches(name, glob) for glob in files)}
+    outside.update(d['target'] for d in denials)
+    return changed, 'scope' if outside else '', sorted(outside)
 
 
-def rollback(phase, base, evidence):
+def rollback(phase, base, evidence, ignored_before=None):
     # Save every layer before touching the worktree. Retain the original evidence on restart.
     for name, refs in [('committed', [base, 'HEAD']), ('staged', ['--cached', 'HEAD']), ('unstaged', [])]:
         patch = docs.git(phase, 'diff', '--binary', '--no-ext-diff', '--no-textconv', *refs, '--')
         dest = evidence / (name + '.patch')
         if patch and not dest.exists():
             atomic_write(dest, patch)
-    names = git_paths(phase, 'ls-files', '--others', '--exclude-standard', '-z')
+    names = set(git_paths(phase, 'ls-files', '--others', '--exclude-standard', '-z'))
+    if ignored_before is not None:
+        names.update(ignored_paths(phase))
+        names.difference_update(ignored_before)
     archive = evidence / 'untracked.zip'
     if names and not archive.exists():
         tmp = archive.with_suffix('.tmp')
         with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as files:
-            for name in names:
+            for name in sorted(names):
                 path = phase / name
                 if path.is_symlink():
                     files.writestr(name, os.readlink(path))
                 else:
                     files.write(path, name)
         os.replace(tmp, archive)
+    # Unstage forced additions first: hard reset would otherwise unlink even a
+    # pre-existing ignored file if the attempt added it to the index or HEAD.
+    if ignored_before:
+        git('reset', '--mixed', base, cwd=phase)
+        names.update(git_paths(phase, 'ls-files', '--others', '--exclude-standard', '-z'))
+        names.update(ignored_paths(phase))
+        names.difference_update(ignored_before)
+    # Remove individually before hard reset restores tracked files and .gitignore rules.
+    # Never use clean -x here: the phase may already contain ignored local data.
+    for name in sorted(names, reverse=True):
+        path = phase / name
+        if path.is_symlink() or not path.is_dir():
+            path.unlink(missing_ok=True)
+        elif not any(path.iterdir()):
+            path.rmdir()
     git('reset', '--hard', base, cwd=phase)
     git('clean', '-fd', cwd=phase)
 
@@ -203,6 +241,49 @@ def trailer_commit(phase, base, attempt_id):
     rows = git('log', '--first-parent', '--format=%H %(trailers:key=Attempt-Id,valueonly,separator=%x2C)',
                base + '..HEAD', cwd=phase)
     return next((row.split()[0] for row in rows.splitlines() if row.partition(' ')[2] == attempt_id), None)
+
+
+def definition_hash(task):
+    fields = ('spec', 'files', 'accept', 'deps', 'tier')
+    return digest(json_bytes({field: task[field] for field in fields}))
+
+
+def attempt_commits(phase, head):
+    rows = git('log', '--grep=^Attempt-Id:', '--format=%H %(trailers:key=Attempt-Id,valueonly,separator=%x2C)',
+               head, cwd=phase)
+    return {tuple(row.split()) for row in rows.splitlines() if len(row.split()) == 2}
+
+
+def inheritance_candidates(records, tasks, head):
+    if not (records.control / 'current').exists():
+        return {}
+    previous = records.current()
+    old = json.loads((previous / 'state.json').read_bytes())
+    if old['branch'] != records.branch:
+        return {}
+    definitions = {t['id']: definition_hash(t) for t in json.loads((previous / 'tasks.json').read_bytes())['tasks']}
+    eligible = [t['id'] for t in tasks if old['tasks'].get(t['id'], {}).get('status') == 'done'
+                and definitions.get(t['id']) == definition_hash(t)]
+    if not eligible:
+        return {}
+    commits = attempt_commits(records.phase, head)
+    proofs = {key: (p.get('commit'), p.get('attempt_id')) for key, p in old['tasks'].items()}
+    if any(not proofs[key][0] for key in eligible):
+        # B2 recorded the successful launch and final head but not the per-task commit.
+        exists = subprocess.run(['git', 'cat-file', '-e', old['head'] + '^{commit}'], cwd=records.phase,
+                                capture_output=True).returncode == 0
+        shared = commits & attempt_commits(records.phase, old['head']) if exists else set()
+        by_attempt = {attempt: sha for sha, attempt in shared}
+        with (previous / 'log.jsonl').open('rb') as log:
+            rows = [json.loads(line) for line in log.read(old['log_offset']).splitlines()]
+        if old.get('pending_log'):
+            rows.append(old['pending_log'])
+        for row in rows:
+            if row.get('final_status') == 'done' and not proofs[row['task']][0]:
+                attempt = row['attempt_id']
+                proofs[row['task']] = by_attempt.get(attempt), attempt
+    return {key: {'commit': proofs[key][0], 'attempt_id': proofs[key][1], 'summary': old['tasks'][key]['summary'],
+                  'source_run': previous.name} for key in eligible if proofs[key] in commits}
 
 
 def flush_log(directory, state):

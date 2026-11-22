@@ -245,3 +245,7 @@ phase-branch commits run it too (today `git_guard.py` skips `run_checks()` on ph
    files the task creates do not trigger it; the reviewer checks the globs for omissions.
 3. `approved_at` requires a timezone offset. `start --loop` refuses when a ledger already exists.
 4. The live `PAUSE` flag lives in the driver records directory (outside the worktree), set by `python tools/loop.py pause`.
+5. A new run (after re-approval) inherits `done` from the previous run's driver records only for tasks whose definition
+   (`spec`, `files`, `accept`, `deps`, `tier`) is unchanged, whose `Attempt-Id:` commit is on the phase branch, and whose deps also inherit;
+   the driver reruns their `accept` before the first launch, and any failure resets that task and its dependents to `todo`.
+6. A blocked claim that exhausts `max_attempts` ends as `blocked` (the user decides), not `failed`.

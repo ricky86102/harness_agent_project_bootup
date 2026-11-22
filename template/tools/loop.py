@@ -1,5 +1,6 @@
 """Approve and drive one phase ledger. Run and resume from outside the phase worktree."""
 import argparse
+from graphlib import TopologicalSorter
 import json
 from pathlib import Path
 import re
@@ -11,13 +12,16 @@ import uuid
 import check_loop_plan as schema
 from loop_process import Stopped, supervised
 from loop_records import (LoopError, PhaseRecords, approve, atomic_write, classify_changes, clean, digest,
-                          flush_log, inputs, json_bytes, locked, now, rollback, trailer_commit, validate_snapshot)
+                          flush_log, ignored_paths, inheritance_candidates, inputs, json_bytes, locked, now,
+                          rollback, trailer_commit, validate_snapshot)
 from phase import BRANCH, PhaseError, git, worktrees
 
 
-def build_slice(task, current_state, dependencies, previous, cap):
+def build_slice(task, current_state, dependencies, previous, cap, wait_output=None):
     minimum = (json.dumps(task, ensure_ascii=False, separators=(',', ':'))
                + '\nPlan Current State\n' + current_state)
+    if wait_output:
+        minimum += '\nWait output\n' + wait_output
     if len(minimum) > cap:
         return None
     parts = [minimum]
@@ -59,9 +63,22 @@ def strand_dependents(tasks, progress):
             progress[task['id']].update(status='stranded', reason='dependency')
 
 
-def final_checkpoint(driver):
-    """B3 runs the registered checkpoint and rechecks completed tasks here."""
-    return True
+def denial_records(evidence, result):
+    """Read {tool, target, reason}; target is a slash-separated worktree-relative path."""
+    entries = result.get('denials', []) if isinstance(result, dict) else []
+    entries = list(entries) if isinstance(entries, list) else [None]
+    path = evidence / 'denials.jsonl'
+    if path.exists():
+        for line in path.read_bytes().splitlines():
+            try:
+                entries.append(json.loads(line))
+            except ValueError:
+                entries.append(None)
+    for entry in entries:
+        if isinstance(entry, dict) and all(schema.nonempty(entry.get(k)) for k in ('tool', 'target', 'reason')):
+            yield entry
+        else:
+            yield {'tool': '', 'target': '', 'reason': 'malformed denial record'}
 
 
 def initialize(records):
@@ -83,10 +100,12 @@ def initialize(records):
         for name, data in blobs.items():
             atomic_write(directory / name, data)
         approval_path = paths['approval.json'].relative_to(phase).as_posix()
-        state = {'run_id': run_id, 'branch': records.branch, 'head': git('rev-parse', 'HEAD', cwd=phase),
+        head = git('rev-parse', 'HEAD', cwd=phase)
+        state = {'run_id': run_id, 'branch': records.branch, 'head': head,
                  'approval_path': approval_path, 'approval_blob': git('rev-parse', 'HEAD:' + approval_path, cwd=phase),
                  'status': 'ready', 'reason': '', 'active_seconds': 0.0, 'launches': 0, 'consecutive_failures': 0,
-                 'open_attempt': None, 'log_offset': 0,
+                 'open_attempt': None, 'log_offset': 0, 'wait_seconds': 0.0, 'new_done': 0,
+                 'inheritance': inheritance_candidates(records, ledger['tasks'], head),
                  'tasks': {t['id']: {'status': 'todo', 'attempts': 0, 'failures': 0, 'reason': '',
                                      'blocks': [], 'summary': '', 'previous': ''} for t in ledger['tasks']}}
         (directory / 'evidence').mkdir(exist_ok=True)
@@ -110,6 +129,8 @@ class Driver:
         self.tasks = {task['id']: task for task in self.ledger['tasks']}
         self.progress = self.state['tasks']
         self.pause = directory / 'PAUSE'
+        self.state.setdefault('wait_seconds', 0.0)
+        self.state.setdefault('new_done', sum(p['status'] == 'done' for p in self.progress.values()))
 
     def save(self):
         atomic_write(self.directory / 'state.json', json_bytes(self.state))
@@ -123,51 +144,79 @@ class Driver:
         flush_log(self.directory, self.state)
         if self.state['approval_blob'] != git('rev-parse', 'HEAD:' + self.state['approval_path'], cwd=self.phase):
             raise LoopError('different approval; start a new run')
-        if self.state['open_attempt'] and self.recover() == 'PAUSE':
-            return self.stop('paused', 'PAUSE')
+        if self.state.get('verification') and self.recover_verification() == 'checkpoint':
+            return self.stop('paused', 'checkpoint')
+        record = self.state['open_attempt']
+        if record and ('rollback_reason' in record or self.progress[record['task']]['status'] != 'waiting'):
+            if self.recover() == 'PAUSE':
+                return self.stop('paused', 'PAUSE')
         while True:
-            if not clean(self.phase) or git('rev-parse', 'HEAD', cwd=self.phase) != self.state['head']:
-                raise LoopError('phase worktree no longer matches the recorded head')
             strand_dependents(self.tasks.values(), self.progress)
             statuses = [p['status'] for p in self.progress.values()]
             if self.pause.exists() or 'blocked' in statuses:
                 return self.stop('paused', 'blocked' if 'blocked' in statuses else 'PAUSE')
+            waiting = next((self.tasks[key] for key, p in self.progress.items() if p['status'] == 'waiting'), None)
+            if waiting and self.state['open_attempt']:
+                if self.run_wait(waiting, self.state['open_attempt']) == 'PAUSE':
+                    return self.stop('paused', 'PAUSE')
+                continue
+            if not waiting and (not clean(self.phase) or git('rev-parse', 'HEAD', cwd=self.phase) != self.state['head']):
+                raise LoopError('phase worktree no longer matches the recorded head')
+            if self.state.get('inheritance'):
+                self.inherit()
+                continue
             if self.state['consecutive_failures'] >= self.budget['consecutive_failures']:
                 return self.stop('paused', 'consecutive_failures')
-            if all(s == 'done' for s in statuses):
-                if final_checkpoint(self):
+            final = all(s == 'done' for s in statuses)
+            if final or self.state['new_done'] >= self.ledger['checkpoints']['every_done']:
+                if not self.checkpoint():
+                    return self.stop('paused', 'checkpoint')
+                if final:
                     return self.stop('awaiting acceptance', 'all done')
-                return self.stop('paused', 'checkpoint')
             if self.state['launches'] >= self.budget['max_launches']:
                 return self.stop('incomplete', 'max_launches')
             if self.state['active_seconds'] >= self.budget['active_hours'] * 3600:
                 return self.stop('incomplete', 'active_hours')
-            task = next((t for t in self.tasks.values() if self.progress[t['id']]['status'] == 'todo'
-                         and all(self.progress[d]['status'] == 'done' for d in t['deps'])), None)
+            task = waiting or next((t for t in self.tasks.values()
+                                    if self.progress[t['id']]['status'] == 'todo'
+                                    and all(self.progress[d]['status'] == 'done' for d in t['deps'])), None)
             if task is None:
                 return self.stop('incomplete', 'no runnable tasks')
             self.attempt(task)
 
     def attempt(self, task):
         p = self.progress[task['id']]
+        waiting = p.get('wait_context')
         deps = [f'{d}: {self.progress[d]["summary"]}' for d in task['deps']]
-        prompt = build_slice(task, self.current_state, deps, p['previous'], self.budget['slice_chars'])
+        prompt = build_slice(task, self.current_state, deps, p['previous'], self.budget['slice_chars'],
+                             waiting['output'] if waiting else None)
         if prompt is None:
+            if waiting:
+                rollback(self.phase, waiting['base'], self.directory / waiting['evidence'], waiting['ignored_before'])
+                del p['wait_context']
             p.update(status='failed', reason='slice')
             self.save()
             return
         role = task['tier'] if p['failures'] < 2 else 'implementer-core'
         attempt_id = uuid.uuid4().hex
+        ignored = ignored_paths(self.phase)
         record = {'run_id': self.directory.name, 'attempt_id': attempt_id, 'task': task['id'],
-                  'kind': 'retry' if p['attempts'] else 'work', 'role': role, 'host': self.ledger['host'],
-                  'model': 'fake', 'effort': 'fake', 'base': self.state['head'],
+                  'kind': 'resume-after-wait' if waiting else ('retry' if p['attempts'] else 'work'),
+                  'role': role, 'host': self.ledger['host'], 'model': 'fake', 'effort': 'fake',
+                  'base': waiting['base'] if waiting else self.state['head'],
+                  'ignored_before': waiting['ignored_before'] if waiting else ignored,
                   'start': now(), 'active_seconds': 0.0, 'wait_seconds': 0, 'claimed_status': None,
                   'tool_calls': None, 'tool_budget': None, 'files_changed': [], 'commands': [],
                   'evidence': 'evidence/' + attempt_id}
         evidence = self.directory / record['evidence']
         evidence.mkdir()
         atomic_write(evidence / 'prompt.txt', prompt.encode('utf-8'))
-        p['attempts'] += 1
+        if waiting:
+            p['resumes'] = p.get('resumes', 0) + 1
+            record['ignored_at_launch'] = ignored
+        else:
+            p['attempts'] += 1
+        p.pop('gate', None)
         p['status'] = 'doing'
         self.state['launches'] += 1
         self.state.update(status='running', reason='', open_attempt=record)
@@ -195,43 +244,190 @@ class Driver:
             record['claimed_status'] = result.get('status')
             record['tool_calls'] = result.get('tool_calls')
             record['tool_budget'] = result.get('tool_budget')
-        reason = self.classify(task, record) or reason
+        reason = self.classify(task, record, result=result) or reason
         if not reason:
             if not valid_result(result, task['id'], self.ledger['commands']):
                 reason = 'malformed'
             elif result['status'] == 'blocked':
                 reason = 'blocked'
+            elif result['wait'] is not None:
+                if p.get('resumes', 0) < task['max_attempts']:
+                    record['wait_key'] = result['wait']
+                    p.update(status='waiting', reason='wait')
+                    self.save()
+                    return
+                reason = 'wait limit'
             elif result['status'] == 'partial':
-                reason = 'wait-not-implemented' if result['wait'] is not None else 'partial'
+                reason = 'partial'
             else:
                 reason = self.accept(task, record)
         if not reason:
             reason = self.commit(record)
         self.finish(task, record, result, reason)
 
-    def classify(self, task, record, expected_head=None):
-        changed, outside = classify_changes(self.phase, record['base'], task['files'])
+    def classify(self, task, record, expected_head=None, result=None, pristine=False):
+        evidence = self.directory / record['evidence']
+        denials = list(denial_records(evidence, result))
+        changed, reason, targets = classify_changes(
+            self.phase, record['base'], task['files'] if task else [], protected=self.ledger['protected'],
+            gates=self.ledger['gates'], ignored_before=record.get('ignored_before'), denials=denials)
         record['files_changed'] = sorted(set(record['files_changed']).union(changed))
-        if outside:
-            atomic_write(self.directory / record['evidence'] / 'scope.json', json_bytes(outside))
-            return 'scope'
-        if git('rev-parse', 'HEAD', cwd=self.phase) != (expected_head or record['base']):
+        if reason:
+            atomic_write(evidence / 'classification.json', json_bytes({'reason': reason, 'paths': targets, 'denials': denials}))
+            if reason != 'scope':
+                record['gate'] = reason
+                return 'blocked'
+            atomic_write(evidence / 'scope.json', json_bytes(targets))
+            return reason
+        head = git('rev-parse', 'HEAD', cwd=self.phase)
+        if head != (expected_head or record['base']):
+            record['unexpected_head'] = head
             return 'unexpected commit'
+        if pristine and (changed or not clean(self.phase)):
+            return 'changed tested commit'
         return ''
 
     def accept(self, task, record, expected_head=None):
+        reason = self.command(task['accept'], record, 'accept')
+        return self.classify(task, record, expected_head) or reason
+
+    def command(self, command, record, kind):
         timeout = self.budget['launch_timeout_min'] * 60
-        args = (task['accept'], self.phase, timeout)
+        started = time.monotonic()
         try:
-            code, output = supervised(self.runner.run, args, self.pause, timeout)
-            reason = 'accept' if code else ''
+            code, output = supervised(self.runner.run, (command, self.phase, timeout), self.pause, timeout)
+            reason = kind if code and kind != 'wait' else ''
         except Stopped as error:
             code, output, reason = None, str(error), str(error)
-        command = {'command': task['accept'], 'exit_code': code, 'output': excerpt(output)}
-        record['commands'].append(command)
-        atomic_write(self.directory / record['evidence'] / 'accept.json', json_bytes(record['commands']))
+        item = {'kind': kind, 'command': command, 'exit_code': code, 'output': excerpt(output)}
+        if record.get('checking'):
+            item['name'] = record['checking']['name']
+        evidence = self.directory / record['evidence']
+        if kind == 'wait':
+            elapsed = time.monotonic() - started
+            self.state['wait_seconds'] += elapsed
+            record['wait_seconds'] += elapsed
+            path = evidence / f"wait-{len(record['commands']) + 1}.txt"
+            atomic_write(path, item['output'].encode('utf-8'))
+            item['output_path'] = str(path)
+            if reason != 'PAUSE':
+                record['wait_outcome'] = reason
+        record['commands'].append(item)
+        atomic_write(evidence / (kind + '.json'), json_bytes(record['commands']))
         self.save()
-        return self.classify(task, record, expected_head) or reason
+        return reason
+
+    def run_wait(self, task, record):
+        p = self.progress[task['id']]
+        evidence = self.directory / record['evidence']
+        result = json.loads((evidence / 'result.json').read_bytes())
+        reason = self.classify(task, record)
+        if not reason:
+            if 'wait_outcome' in record:
+                reason = record['wait_outcome']
+            else:
+                reason = self.command(self.ledger['commands'][record['wait_key']], record, 'wait')
+            reason = self.classify(task, record) or reason
+        if reason == 'PAUSE':
+            self.save()
+            return reason
+        if reason:
+            self.finish(task, record, result, reason)
+            return
+        p['wait_context'] = {'base': record['base'], 'ignored_before': record['ignored_before'],
+                             'output': record['commands'][-1]['output_path'], 'evidence': record['evidence']}
+        p['previous'] = f"{result['summary']}\n{record['wait_key']} exit code: {record['commands'][-1]['exit_code']}"
+        self.close_attempt(record, 'waiting', 'wait')
+
+    def verify_commands(self, kind, commands):
+        """Check a sequence against one immutable commit, journaling before any command runs."""
+        record = {'kind': kind, 'base': self.state['head'], 'ignored_before': ignored_paths(self.phase),
+                  'evidence': f'evidence/{kind}-{uuid.uuid4().hex}', 'commands': [], 'files_changed': []}
+        evidence = self.directory / record['evidence']
+        evidence.mkdir()
+        self.state['verification'] = record
+        self.save()
+        reason = ''
+        for label, name, command in commands:
+            record['checking'] = {'kind': label, 'name': name}
+            self.save()
+            reason = self.command(command, record, label)
+            task = self.tasks[name] if label == 'accept' else None
+            reason = self.classify(task, record, pristine=True) or reason
+            if reason:
+                break
+        if not reason:
+            reason = self.classify(None, record, pristine=True)
+        record['reason'] = reason
+        if reason:
+            self.save()
+            rollback(self.phase, record['base'], evidence, record['ignored_before'])
+        atomic_write(evidence / 'verification.json', json_bytes(record))
+        del self.state['verification']
+        return record
+
+    def recover_verification(self):
+        record = self.state.pop('verification')
+        evidence = self.directory / record['evidence']
+        rollback(self.phase, record['base'], evidence, record['ignored_before'])
+        if record['kind'] == 'inherited' and record.get('reason') and record['reason'] != 'PAUSE':
+            key = record['checking']['name']
+            self.reject_inheritance(key, record)
+            del self.state['inheritance'][key]
+        record['reason'] = record.get('reason') or 'interrupted'
+        atomic_write(evidence / 'verification.json', json_bytes(record))
+        if record['kind'] == 'checkpoint':
+            self.record_checkpoint(record)
+        self.save()
+        return record['kind']
+
+    def checkpoint(self):
+        commands = [('checkpoint', key, self.ledger['commands'][key]) for key in self.ledger['checkpoints']['commands']]
+        commands.extend(('accept', key, task['accept']) for key, task in self.tasks.items()
+                        if self.progress[key]['status'] == 'done')
+        record = self.verify_commands('checkpoint', commands)
+        self.record_checkpoint(record)
+        self.save()
+        return not record['reason']
+
+    def record_checkpoint(self, record):
+        self.state['checkpoint'] = {'head': record['base'], 'evidence': record['evidence'], 'reason': record['reason']}
+        if record['reason']:
+            self.state['checkpoint']['failed'] = record.get('checking')
+        else:
+            self.state['new_done'] = 0
+
+    def inherit(self):
+        candidates = self.state['inheritance']
+        order = TopologicalSorter({key: task['deps'] for key, task in self.tasks.items()}).static_order()
+        for key in order:
+            if self.pause.exists():
+                return
+            if key not in candidates:
+                continue
+            task, proof = self.tasks[key], candidates[key]
+            if all(self.progress[dep]['status'] == 'done' for dep in task['deps']):
+                record = self.verify_commands('inherited', [('accept', key, task['accept'])])
+                if record['reason'] == 'PAUSE':
+                    self.save()
+                    return
+                if record['reason']:
+                    self.reject_inheritance(key, record)
+                else:
+                    self.progress[key].update(status='done', reason='inherited', **proof)
+                    self.state['pending_log'] = dict(record, run_id=self.directory.name, task=key,
+                                                     final_status='done', end=now(), **proof)
+            del candidates[key]
+            self.save()
+            flush_log(self.directory, self.state)
+            if self.progress[key]['status'] == 'blocked':
+                return
+
+    def reject_inheritance(self, key, record):
+        p = self.progress[key]
+        p.update(reason='inherited accept', previous='Evidence: ' + str(self.directory / record['evidence']))
+        if record.get('gate'):
+            p.update(status='blocked', reason='blocked', gate=record['gate'])
 
     def commit(self, record):
         git('add', '-A', cwd=self.phase)
@@ -247,8 +443,11 @@ class Driver:
     def finish(self, task, record, result, reason):
         p = self.progress[task['id']]
         evidence = self.directory / record['evidence']
+        p.pop('wait_context', None)
         if reason:
-            rollback(self.phase, record['base'], evidence)
+            record['rollback_reason'] = reason
+            self.save()
+            rollback(self.phase, record['base'], evidence, record.get('ignored_before'))
             status = 'failed' if p['attempts'] >= task['max_attempts'] else 'todo'
             previous = [reason]
             if valid_result(result, task['id'], self.ledger['commands']):
@@ -261,10 +460,11 @@ class Driver:
                 previous.append('Changed files: ' + ', '.join(record['files_changed']))
             previous.append('Evidence: ' + str(evidence))
             if reason == 'blocked':
-                gate = result['gate']
+                gate = record.get('gate') or result['gate']
+                p['gate'] = gate
                 previous.insert(1, gate)
                 p['blocks'].append(gate)
-                if p['blocks'].count(gate) >= 2 or len(p['blocks']) >= 3:
+                if record.get('gate') or status == 'failed' or p['blocks'].count(gate) >= 2 or len(p['blocks']) >= 3:
                     status = 'blocked'
             else:
                 p['failures'] += 1
@@ -275,7 +475,12 @@ class Driver:
             self.state['consecutive_failures'] = 0
             p['summary'] = result['summary']
             self.state['head'] = git('rev-parse', 'HEAD', cwd=self.phase)
+            p.update(commit=self.state['head'], attempt_id=record['attempt_id'])
+            self.state['new_done'] += 1
         p.update(status=status, reason=reason)
+        self.close_attempt(record, status, reason)
+
+    def close_attempt(self, record, status, reason):
         record.update(end=now(), final_status=status, reason=reason)
         self.state['active_seconds'] += record['active_seconds']
         self.state.update(open_attempt=None, pending_log=record)
@@ -285,23 +490,27 @@ class Driver:
     def recover(self):
         record = self.state['open_attempt']
         task = self.tasks[record['task']]
+        evidence = self.directory / record['evidence']
+        result_path = evidence / 'result.json'
+        result = json.loads(result_path.read_bytes()) if result_path.exists() else None
+        if 'rollback_reason' in record:
+            self.finish(task, record, result, record['rollback_reason'])
+            return
         commit = trailer_commit(self.phase, record['base'], record['attempt_id'])
         if not commit:
-            self.classify(task, record)
-            self.finish(task, record, None, 'interrupted')
+            reason = self.classify(task, record, result=result)
+            self.finish(task, record, result, 'blocked' if reason == 'blocked' else 'interrupted')
             return
         if commit != git('rev-parse', 'HEAD', cwd=self.phase) or git('rev-parse', commit + '^', cwd=self.phase) != record['base']:
             raise LoopError('phase history diverged after the attempt commit')
         if self.pause.exists():
             return 'PAUSE'
-        evidence = self.directory / record['evidence']
         if not clean(self.phase):
             # The driver may also have died during an earlier confirmation. Test the actual commit.
             interrupted = evidence / ('recovery-' + uuid.uuid4().hex)
             interrupted.mkdir()
-            rollback(self.phase, commit, interrupted)
-        result = json.loads((evidence / 'result.json').read_bytes())
-        reason = self.classify(task, record, commit)
+            rollback(self.phase, commit, interrupted, record.get('ignored_before'))
+        reason = self.classify(task, record, commit, result)
         if not reason:
             reason = self.accept(task, record, commit)
         if reason == 'PAUSE':
@@ -342,8 +551,11 @@ def control(command, phase):
             flag.unlink(missing_ok=True)
         return 'unpaused'
     state = json.loads((directory / 'state.json').read_bytes())
-    return json.dumps({'run_id': directory.name, 'status': state['status'], 'reason': state['reason'],
-                       'pause_requested': flag.exists(), 'tasks': {k: v['status'] for k, v in state['tasks'].items()}})
+    report = {'run_id': directory.name, 'status': state['status'], 'reason': state['reason'],
+              'pause_requested': flag.exists(), 'tasks': {k: v['status'] for k, v in state['tasks'].items()}}
+    if state['reason'] == 'checkpoint':
+        report['checkpoint'] = state['checkpoint']
+    return json.dumps(report)
 
 
 def default_phase():

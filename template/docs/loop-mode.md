@@ -21,6 +21,8 @@ Use a loop for unattended work on one user-approved phase. Starting the next pha
 - The driver assigns one task per fresh worker attempt. The worker returns its claim and evidence. Only the driver commits verified work.
 - The driver must pass the task's acceptance command before marking it done and releasing its dependents.
 - Only the user may authorize crossing a hard gate. Pause on gate evidence. Give an unsupported block one fresh retry with its evidence. Pause if the same gate is claimed again.
+- Guard denials count as change evidence: a denied gate target pauses the run; other denials are scope failures. `tools/loop.py` owns the record format.
+- `weaken_acceptance` fires only for gate paths that existed at the attempt's base commit.
 
 ### End states and acceptance
 
