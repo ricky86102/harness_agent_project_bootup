@@ -11,6 +11,8 @@ Owner of Codex role mapping and enforcement. Apply [Model Routing](../model-rout
 | `researcher` | `researcher-terra` | `explorer` |
 | `implementer-core` | `implementer-astra` | `worker`, `default` |
 | `implementer-spec` | `implementer-sol` | `worker`, `default` |
+| `loop-planner` | `loop-planner` | — |
+| `loop-reviewer` | `loop-reviewer` | — |
 
 - Definitions in `.codex/agents/*.toml` pin model and effort; `.codex/agent-budgets.json` owns allowed agents, built-in models and budgets.
 - Match each built-in's model and effort to its shared role's custom definition.
@@ -20,7 +22,7 @@ Owner of Codex role mapping and enforcement. Apply [Model Routing](../model-rout
 
 ### Budgets and Enforcement
 
-- These limits and read-only role instructions are behavioral; this template installs no Codex tool hook or per-role sandbox.
+- Interactive role budgets are behavioral. The loop launcher selects a read-only sandbox for its advisory roles.
 - Git hooks still enforce commits and pushes. Claude hook payloads cannot be reused as Codex enforcement without an adapter.
 - `agents.enabled` is a documented setting; feature-list output alone does not verify dispatch. Confirm tool availability in the target session.
 

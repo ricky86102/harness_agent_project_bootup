@@ -2,6 +2,8 @@
   "agents": {
     "implementer-astra": {"tool_calls": 40},
     "implementer-sol": {"tool_calls": 25},
+    "loop-planner": {"tool_calls": 30, "read_only": true},
+    "loop-reviewer": {"tool_calls": 25, "read_only": true},
     "researcher-terra": {"tool_calls": 15, "read_only": true},
     "explorer": {"tool_calls": 15, "read_only": true, "models": ["gpt-6.1-terra"]},
     "worker": {"tool_calls": 25, "models": ["gpt-6.1-sol", "gpt-6-astra"]},

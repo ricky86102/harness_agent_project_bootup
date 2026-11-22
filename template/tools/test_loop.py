@@ -48,6 +48,11 @@ def block(gate):
             'edits': {'src/retry': 'discard me'}}
 
 
+class UnavailableHost:
+    def launch(self, role, model, effort, prompt, cwd, timeout):
+        raise loop.HostUnavailable(f'host unavailable: {model}')
+
+
 def start_descendant(root):
     script = """from pathlib import Path
 from time import monotonic, sleep
@@ -336,6 +341,30 @@ class LoopRepoTest(unittest.TestCase):
         with self.assertRaisesRegex(loop.LoopError, 'version'):
             self.drive()
 
+    def test_adopt_commits_only_the_reviewed_revision_in_linked_phase(self):
+        import loop_planning
+
+        path = self.phase / LEDGER
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(dict(ledger(), tasks=[])), encoding='utf-8')
+        self.git('add', LEDGER)
+        self.git('commit', '-qm', 'scaffold')
+        (self.phase / 'other').touch()
+        self.git('add', 'other')
+        host = Mock()
+        host.launch.side_effect = [{'candidate': json.dumps(ledger()), 'rationale': 'internal'},
+                                   {'verdict': 'pass', 'issues': []}]
+        with patch.object(loop_planning, 'supervised', side_effect=lambda method, args, *_: method(*args)):
+            candidate, issues = loop.plan(self.phase, host=host)
+        self.assertFalse(issues)
+        self.assertTrue(candidate.is_relative_to(self.records.root / 'plans'))
+        loop.adopt(self.phase, candidate.parents[1].name)
+        self.assertEqual(self.git('log', '-1', '--format=%s'), 'loop: adopt ledger')
+        self.assertEqual(self.git('diff', 'HEAD^', 'HEAD', '--name-only'), LEDGER)
+        self.assertEqual(self.git('diff', '--cached', '--name-only'), 'other')
+        self.assertEqual(path.read_bytes(), candidate.read_bytes())
+        self.assertFalse((self.phase / APPROVAL).exists())
+
     def test_new_approval_new_identity_and_exclusive_lock(self):
         self.register()
         first = self.drive([step()])
@@ -358,6 +387,7 @@ class LoopRepoTest(unittest.TestCase):
         state = self.drive([step(edits={'src/task': 'done'}), step('two'), step('three')])
         self.assertEqual(state['status'], 'awaiting acceptance')
         logs = self.log()
+        self.assertTrue(all((r['model'], r['effort'], r['tool_budget']) == ('sonnet', 'medium', 25) for r in logs))
         self.assertEqual([r['task'] for r in logs], ['one', 'two', 'three'])
         commits = self.git('rev-list', '--reverse', base + '..HEAD').splitlines()
         self.assertEqual(len(commits), 3)
@@ -367,6 +397,21 @@ class LoopRepoTest(unittest.TestCase):
         self.assertEqual(self.git('diff', '--name-only', commits[0], commits[2]), '')
         self.assertIn('one summary', (self.evidence(logs[1]) / 'prompt.txt').read_text(encoding='utf-8'))
         self.assertEqual(json.loads(loop.control('status', self.phase))['status'], 'awaiting acceptance')
+
+    def test_host_refusal_stops_without_retry_and_resume_uses_snapshot_host(self):
+        self.register()
+        with patch.object(loop, 'HostAdapter', return_value=UnavailableHost()) as factory:
+            with self.assertRaisesRegex(loop.HostUnavailable, 'host unavailable: sonnet'):
+                loop.drive(self.phase, runner=TestRunner(), settings='sandbox.json')
+            factory.assert_called_once_with('claude', 'sandbox.json')
+        log, = self.log()
+        self.assertEqual((log['reason'], log['final_status']), ('host unavailable', 'todo'))
+        state = json.loads((self.records.current() / 'state.json').read_bytes())
+        self.assertEqual((state['status'], state['consecutive_failures'], state['tasks']['one']['attempts']),
+                         ('paused', 0, 0))
+        with patch.object(loop, 'HostAdapter', return_value=FakeHost([step()])) as factory:
+            self.assertEqual(loop.drive(self.phase, runner=TestRunner(), resume=True)['status'], 'awaiting acceptance')
+            factory.assert_called_once_with('claude', None)
 
     def test_failed_accept_rolls_back_and_strands_deps(self):
         base = self.register([work('two', ['one']), work(max_attempts=1, accept='git cat-file -e HEAD:missing')])

@@ -2,6 +2,8 @@
   "agents": {
     "implementer-opus": {"tool_calls": 40},
     "implementer-sonnet": {"tool_calls": 25},
+    "loop-planner": {"tool_calls": 30, "read_only": true},
+    "loop-reviewer": {"tool_calls": 25, "read_only": true},
     "researcher-haiku": {"tool_calls": 15, "read_only": true},
     "Explore": {"tool_calls": 15, "read_only": true, "models": ["haiku"]},
     "Plan": {"tool_calls": 20, "read_only": true, "models": ["sonnet"]},

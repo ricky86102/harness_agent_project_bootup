@@ -113,11 +113,19 @@ class DefinitionTest(unittest.TestCase):
         return {name: limits for name, limits in CONFIG['agents'].items() if 'models' not in limits}
 
     def test_every_tier_has_a_matching_definition(self):
+        self.assertTrue({'loop-planner', 'loop-reviewer'} <= self.project_tiers().keys())
         for name, limits in self.project_tiers().items():
             meta, text = self.frontmatter(name)
             self.assertEqual(meta['name'].strip(), name)
             self.assertGreater(int(meta['maxTurns']), limits['tool_calls'], 'maxTurns is the backstop behind the budget')
-            self.assertIn('Status:', text)
+            if name in ('loop-planner', 'loop-reviewer'):
+                self.assertTrue(limits.get('read_only'))
+                self.assertEqual(meta['effort'].strip(), 'high')
+                fields = ('candidate', 'rationale') if name == 'loop-planner' else ('verdict', 'issues', 'task', 'problem', 'fix')
+                for field in fields:
+                    self.assertIn(field, text)
+            else:
+                self.assertIn('Status:', text)
 
     def test_builtin_entries_have_no_project_definition(self):
         for name, limits in CONFIG['agents'].items():

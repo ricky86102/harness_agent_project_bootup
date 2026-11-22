@@ -101,6 +101,10 @@ def session_engine(env):
         return 'codex'
     return None
 
+def headless_env(env):
+    """A nested CLI must not inherit the markers of the launching Claude session."""
+    return {k: v for k, v in env.items() if not k.startswith('CLAUDECODE') and k != 'CLAUDE_CODE_ENTRYPOINT'}
+
 def select_engine(env, configured, available):
     if configured in ENGINES:
         return configured
@@ -195,8 +199,7 @@ def review(cwd=None, runner=subprocess.run, env=None, which=shutil.which):
     if not executable:
         raise ReviewError(f'{engine} CLI not found.')
     model = config(MODEL_KEYS[engine], cwd) or DEFAULT_MODELS[engine]
-    for key in [k for k in env if k.startswith('CLAUDECODE') or k == 'CLAUDE_CODE_ENTRYPOINT']:
-        env.pop(key)  # a nested headless run must not look like the committing session
+    env = headless_env(env)
     print(f'doc review: {engine} ({model}) on {", ".join(files)}')
     with tempfile.TemporaryDirectory(prefix='doc-review-') as tmp:
         empty = Path(tmp, 'empty')

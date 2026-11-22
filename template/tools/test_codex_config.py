@@ -23,7 +23,8 @@ class CodexDefinitionTest(unittest.TestCase):
 
     def test_custom_definitions_and_budgets_match_in_both_directions(self):
         custom = {name for name, entry in self.entries.items() if 'models' not in entry}
-        self.assertTrue(custom, 'The Codex role definitions must not disappear together.')
+        self.assertTrue({'researcher-terra', 'implementer-sol', 'implementer-astra', 'loop-planner',
+                         'loop-reviewer'} <= custom, 'A required Codex role is missing.')
         self.assertEqual(set(self.definitions), custom)
         for name, definition in self.definitions.items():
             with self.subTest(agent=name):

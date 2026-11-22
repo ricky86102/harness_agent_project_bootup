@@ -1,0 +1,14 @@
+{
+  "type": "object",
+  "properties": {
+    "task": {"type": "string"},
+    "status": {"type": "string", "enum": ["done", "blocked", "partial"]},
+    "summary": {"type": "string", "maxLength": 300},
+    "gate": {"type": ["string", "null"], "enum": ["roadmap_direction", "weaken_acceptance", "core_invariant", "delete_evidence", "budget", "external_decision", null]},
+    "evidence": {"type": "string"},
+    "question": {"type": "string"},
+    "wait": {"type": ["string", "null"]}
+  },
+  "required": ["task", "status", "summary", "gate", "evidence", "question", "wait"],
+  "additionalProperties": false
+}

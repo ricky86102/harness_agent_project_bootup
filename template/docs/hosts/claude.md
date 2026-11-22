@@ -11,6 +11,8 @@ Owner of Claude role mapping and hook enforcement. Follow [Model Routing](../mod
 | `researcher` | `researcher-haiku` | `Explore`, `claude-code-guide` with `haiku` |
 | `implementer-core` | `implementer-opus` | `general-purpose` with `opus` |
 | `implementer-spec` | `implementer-sonnet` | `general-purpose` with `sonnet` |
+| `loop-planner` | `loop-planner` | — |
+| `loop-reviewer` | `loop-reviewer` | — |
 
 - `.claude/agent-budgets.json` owns allowed types, built-in models and all step thresholds; unlisted types, including `fork`, are refused.
 - `.claude/agents/*.md` pins custom models. Opus defaults to `medium`; pass `effort: high` only for rule 3 design trade-offs.

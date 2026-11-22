@@ -10,6 +10,8 @@ import time
 import uuid
 
 import check_loop_plan as schema
+from loop_hosts import HostAdapter, HostUnavailable, resolve_role
+from loop_planning import adopt, plan
 from loop_process import Stopped, supervised
 from loop_records import (LoopError, PhaseRecords, approve, atomic_write, classify_changes, clean, digest,
                           flush_log, ignored_paths, inheritance_candidates, inputs, json_bytes, locked, now,
@@ -116,7 +118,7 @@ def initialize(records):
 
 
 class Driver:
-    def __init__(self, records, directory, host, runner):
+    def __init__(self, records, directory, host, runner, settings=None):
         self.phase, self.directory = records.phase, directory
         self.host, self.runner = host, runner
         self.state = json.loads((directory / 'state.json').read_bytes())
@@ -125,6 +127,8 @@ class Driver:
                 or digest(blobs['approval.json']) != directory.name):
             raise LoopError('snapshot does not match this run')
         self.ledger, self.current_state = validate_snapshot(blobs)
+        if self.host is None:
+            self.host = HostAdapter(self.ledger['host'], settings)
         self.budget = self.ledger['budget']
         self.tasks = {task['id']: task for task in self.ledger['tasks']}
         self.progress = self.state['tasks']
@@ -198,15 +202,16 @@ class Driver:
             self.save()
             return
         role = task['tier'] if p['failures'] < 2 else 'implementer-core'
+        definition = resolve_role(self.ledger['host'], role)
         attempt_id = uuid.uuid4().hex
         ignored = ignored_paths(self.phase)
         record = {'run_id': self.directory.name, 'attempt_id': attempt_id, 'task': task['id'],
                   'kind': 'resume-after-wait' if waiting else ('retry' if p['attempts'] else 'work'),
-                  'role': role, 'host': self.ledger['host'], 'model': 'fake', 'effort': 'fake',
+                  'role': role, 'host': self.ledger['host'], 'model': definition.model, 'effort': definition.effort,
                   'base': waiting['base'] if waiting else self.state['head'],
                   'ignored_before': waiting['ignored_before'] if waiting else ignored,
                   'start': now(), 'active_seconds': 0.0, 'wait_seconds': 0, 'claimed_status': None,
-                  'tool_calls': None, 'tool_budget': None, 'files_changed': [], 'commands': [],
+                  'tool_calls': None, 'tool_budget': definition.tool_budget, 'files_changed': [], 'commands': [],
                   'evidence': 'evidence/' + attempt_id}
         evidence = self.directory / record['evidence']
         evidence.mkdir()
@@ -234,6 +239,9 @@ class Driver:
         try:
             args = (role, record['model'], record['effort'], prompt, self.phase, timeout)
             result = supervised(self.host.launch, args, self.pause, timeout, heartbeat)
+        except HostUnavailable as error:
+            reason = 'host unavailable'
+            record['host_error'] = str(error)
         except Stopped as error:
             reason = str(error)
         finally:
@@ -243,7 +251,8 @@ class Driver:
         if isinstance(result, dict):
             record['claimed_status'] = result.get('status')
             record['tool_calls'] = result.get('tool_calls')
-            record['tool_budget'] = result.get('tool_budget')
+            record['turns'] = result.get('turns')
+            record['exit_code'] = result.get('exit_code')
         reason = self.classify(task, record, result=result) or reason
         if not reason:
             if not valid_result(result, task['id'], self.ledger['commands']):
@@ -264,6 +273,8 @@ class Driver:
         if not reason:
             reason = self.commit(record)
         self.finish(task, record, result, reason)
+        if 'host_error' in record:
+            raise HostUnavailable(record['host_error'])
 
     def classify(self, task, record, expected_head=None, result=None, pristine=False):
         evidence = self.directory / record['evidence']
@@ -466,6 +477,12 @@ class Driver:
                 p['blocks'].append(gate)
                 if record.get('gate') or status == 'failed' or p['blocks'].count(gate) >= 2 or len(p['blocks']) >= 3:
                     status = 'blocked'
+            elif reason == 'host unavailable':
+                # The whole task attempt, including any pre-wait edits, was rolled back.
+                p['attempts'] -= 1
+                if record['kind'] == 'resume-after-wait':
+                    p['resumes'] -= 1
+                status = 'todo'
             else:
                 p['failures'] += 1
                 self.state['consecutive_failures'] += 1
@@ -495,10 +512,15 @@ class Driver:
         result = json.loads(result_path.read_bytes()) if result_path.exists() else None
         if 'rollback_reason' in record:
             self.finish(task, record, result, record['rollback_reason'])
+            if 'host_error' in record:
+                raise HostUnavailable(record['host_error'])
             return
         commit = trailer_commit(self.phase, record['base'], record['attempt_id'])
         if not commit:
             reason = self.classify(task, record, result=result)
+            if 'host_error' in record:
+                self.finish(task, record, result, reason or 'host unavailable')
+                raise HostUnavailable(record['host_error'])
             self.finish(task, record, result, 'blocked' if reason == 'blocked' else 'interrupted')
             return
         if commit != git('rev-parse', 'HEAD', cwd=self.phase) or git('rev-parse', commit + '^', cwd=self.phase) != record['base']:
@@ -520,19 +542,22 @@ class Driver:
         self.finish(task, record, result, reason)
 
 
-def drive(phase, *, resume=False, runner=None, host=None):
+def drive(phase, *, resume=False, runner=None, host=None, settings=None):
     phase = Path(phase).resolve()
     if Path(__file__).resolve().is_relative_to(phase):
         raise LoopError('driver is inside the phase worktree')
     if runner is None or not runner.self_test():
         raise LoopError('isolation unavailable')
-    if host is None:
-        raise LoopError('host unavailable')
     records = PhaseRecords(phase)
     with locked(records.control / 'lock'):
         directory = records.current() if resume else initialize(records)
         with locked(directory / 'lock'):
-            return Driver(records, directory, host, runner).execute()
+            driver = Driver(records, directory, host, runner, settings)
+            try:
+                return driver.execute()
+            except HostUnavailable as error:
+                driver.stop('paused', str(error))
+                raise
 
 
 def control(command, phase):
@@ -568,18 +593,31 @@ def default_phase():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    for name in ('approve', 'run', 'resume', 'status', 'pause', 'unpause'):
+    for name in ('plan', 'adopt', 'approve', 'run', 'resume', 'status', 'pause', 'unpause'):
         sub = commands.add_parser(name)
-        sub.add_argument('--phase', type=Path, required=name in ('run', 'resume'))
+        sub.add_argument('--phase', type=Path, required=name in ('run', 'resume', 'plan', 'adopt'))
+        if name in ('run', 'resume', 'plan'):
+            sub.add_argument('--settings', type=Path, help='Claude loop settings file')
+        if name == 'adopt':
+            sub.add_argument('plan_id')
+            sub.add_argument('--round', dest='round_number', type=int)
         if name == 'approve':
             sub.add_argument('--by', required=True)
     args = parser.parse_args(argv)
     try:
         phase = args.phase or default_phase()
-        if args.command == 'approve':
+        if args.command == 'plan':
+            candidate, issues = plan(phase, settings=args.settings)
+            print(candidate)
+            for issue in issues:
+                print(issue)
+            return int(bool(issues))
+        elif args.command == 'adopt':
+            print(adopt(phase, args.plan_id, args.round_number))
+        elif args.command == 'approve':
             print(approve(phase, args.by))
         elif args.command in ('run', 'resume'):
-            print(drive(phase, resume=args.command == 'resume')['status'])
+            print(drive(phase, resume=args.command == 'resume', settings=args.settings)['status'])
         else:
             print(control(args.command, phase))
     except (LoopError, PhaseError, OSError, ValueError, subprocess.CalledProcessError) as error:

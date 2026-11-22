@@ -2,6 +2,7 @@
 name: implementer-sonnet
 description: Implementation tier for fully specified, low-risk work with a given acceptance command (docs/model-routing.md rule 4), such as tests to spec, mechanical refactors or template-driven docs. The brief must start with a Tier line.
 model: sonnet
+effort: medium
 maxTurns: 40
 ---
 

@@ -1,4 +1,4 @@
-"""Supervise blocking adapter calls. Only scripted/test adapters ship in B2."""
+"""Supervise blocking adapter calls and their descendant processes."""
 from contextlib import contextmanager
 import json
 import multiprocessing
@@ -8,6 +8,8 @@ import signal
 import subprocess
 import threading
 import time
+
+from loop_hosts import HostUnavailable
 
 SPAWN = multiprocessing.get_context('spawn')
 
@@ -33,6 +35,8 @@ def adapter_child(channel, method, args):
         threading.Thread(target=watch_parent, args=(channel,), daemon=True).start()
     try:
         payload = json.dumps(['result', method(*args)], ensure_ascii=False)
+    except HostUnavailable as error:
+        payload = json.dumps(['unavailable', str(error)])
     except Exception as error:
         payload = json.dumps(['error', f'{type(error).__name__}: {error}'])
     channel.send_bytes(payload.encode('utf-8'))
@@ -117,6 +121,8 @@ def supervised(method, args, pause, timeout, pulse=None):
                 if parent.poll(min(0.1, remaining())):
                     kind, value = json.loads(parent.recv_bytes())
                     remaining()
+                    if kind == 'unavailable':
+                        raise HostUnavailable(value)
                     if kind == 'error':
                         raise Stopped('adapter error: ' + value)
                     return value
