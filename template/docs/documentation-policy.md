@@ -26,7 +26,7 @@ Apply to `AGENTS.md`, `ARCHITECTURE.md` and `docs/` (not `archive/`). Checker-en
 ### Budgets
 
 - `AGENTS.md` <= 4,000 characters; `ARCHITECTURE.md` <= 6,000 characters.
-- Required reading (AGENTS, ARCHITECTURE, the active plan's title and Current State) <= 10,000 characters; plan Records do not count.
+- Required reading <= 10,000 characters: AGENTS, ARCHITECTURE and the active plan's title and Current State.
 - `AGENTS.md` is a map: always-on rules plus reading triggers. Detailed rules belong to the policy that owns them, not to AGENTS.
 
 ### Commands
