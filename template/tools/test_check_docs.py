@@ -14,6 +14,30 @@ class DocsRegressionTest(unittest.TestCase):
         self.assertEqual(state, "Fact.")
         self.assertEqual(len(entries), 1)
 
+class RequiredReadingTest(unittest.TestCase):
+    PLAN = "# P\n\n## Current State\n\nStatus: x\n\n## Records\n\n### 2026-09-28 Log\n\n" + "- done\n" * 2000
+
+    def test_active_plan_records_are_not_required_reading(self):
+        texts = {"AGENTS.md": "a" * 4000, "ARCHITECTURE.md": "b" * 5000, docs.ACTIVE_DIR + "p.md": self.PLAN}
+        self.assertEqual(docs.required_reading(texts), 9000 + self.PLAN.index("## Records"))
+        self.assertLessEqual(docs.required_reading(texts), docs.REQUIRED_LIMIT)
+
+    def test_active_plan_current_state_still_counts(self):
+        plan = self.PLAN.replace("Status: x", "Status: " + "x" * 2000)
+        texts = {"AGENTS.md": "a" * 4000, "ARCHITECTURE.md": "b" * 5000, docs.ACTIVE_DIR + "p.md": plan}
+        self.assertGreater(docs.required_reading(texts), docs.REQUIRED_LIMIT)
+
+    def test_plan_without_records_heading_counts_whole(self):
+        plan = "# P\n\nall of it\n"
+        self.assertEqual(docs.required_reading({docs.ACTIVE_DIR + "p.md": plan}), len(plan))
+
+    def test_records_heading_inside_code_does_not_cut(self):
+        plan = "# P\n\n## Current State\n\n```\n## Records\n```\n\n" + "x" * 50 + "\n\n## Records\n"
+        self.assertEqual(docs.required_reading({docs.ACTIVE_DIR + "p.md": plan}), plan.rindex("## Records"))
+
+    def test_other_documents_do_not_count(self):
+        self.assertEqual(docs.required_reading({"docs/exec-plans/roadmap.md": "x" * 9000}), 0)
+
 class PlanningRulesTest(unittest.TestCase):
     ROADMAP = "# Roadmap\n\n## Current State\n\nCurrent Phase: 2\n\n- Phase 2: active, [plan](active/p2.md)\n\n## Records\n"
     PLAN = "# P2\n\n## Current State\n\nStatus: x\nNext Step: y\nBlockers: none\nRoadmap: Phase 2\n\n## Records\n"

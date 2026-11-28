@@ -21,7 +21,7 @@ In an agent-first software engineering paradigm, the primary bottleneck is rarel
 While OpenAI outlined the macro principles of harness engineering, this toolkit operationalizes those concepts into concrete, executable code by blending extensive real-world pair-programming experience:
 
 1. **Mathematical Context Budget & Anti-Rot Engine (`check_docs.py`)**:
-   - Instead of letting documentation grow indefinitely, we impose strict mathematical character budgets (e.g., `AGENTS.md` $\le$ 4,000 chars, `ARCHITECTURE.md` $\le$ 6,000 chars, total must-read budget $\le$ 10,000 chars).
+   - Instead of letting documentation grow indefinitely, we impose strict mathematical character budgets (e.g., `AGENTS.md` $\le$ 4,000 chars, `ARCHITECTURE.md` $\le$ 6,000 chars, total must-read budget $\le$ 10,000 chars). The must-read budget counts only the active plan's title and `## Current State`; its `## Records` (work logs, attempts, evidence) are read on demand, so a long phase cannot crowd out the entrypoint.
    - Every document adheres to a normalized two-section format: `# Title` $\rightarrow$ `## Current State` (rewritten in place; max 3,000 chars for owning policies, 2,000 for other docs) $\rightarrow$ `## Records` (max 5 entries).
    - **Terse Writing Rules**: `AGENTS.md` carries an always-on rule; `docs/documentation-policy.md` owns the details. `check_docs.py` rejects:
      - lines over 200 characters (one fact per line; fenced code exempt);

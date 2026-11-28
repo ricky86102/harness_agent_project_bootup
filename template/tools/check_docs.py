@@ -18,6 +18,7 @@ LIMITS = {'AGENTS.md': 4000, 'ARCHITECTURE.md': 6000}
 STATE_LIMIT = 2000          # roadmap, active plan, index and other docs
 POLICY_STATE_LIMIT = 3000   # owning policies: read only when their trigger fires
 MAX_LOG = 5
+REQUIRED_LIMIT = 10000     # AGENTS + ARCHITECTURE + active plans' title and Current State
 LINE_LIMIT = 200            # one fact per line; fenced code blocks are exempt
 DUPLICATE_MIN = 80          # normalized lines this long may appear in one document only
 FILLER = ('please note', 'note that', 'it is important', 'it should be noted', 'in order to',
@@ -129,6 +130,17 @@ def link_destination(source, target):
     path = unquote(target.split('#', 1)[0])
     return posixpath.normpath(posixpath.join(posixpath.dirname(source), path))
 
+def required_reading(texts):
+    """Characters an agent must read: AGENTS, ARCHITECTURE, and each active plan up to its Records (history, read on demand)."""
+    total = 0
+    for name, text in texts.items():
+        if name in LIMITS:
+            total += len(text)
+        elif name.startswith(ACTIVE_DIR):
+            records = [h[2] for h in headings(text) if h[0] == 2 and h[1] == 'Records']
+            total += records[0] if records else len(text)
+    return total
+
 def check_snapshot(snapshot, allow_rotation=False):
     errors, texts = [], snapshot.texts
     for name, limit in LIMITS.items():
@@ -138,9 +150,8 @@ def check_snapshot(snapshot, allow_rotation=False):
             errors.append(f'{name}: {len(texts[name])} characters > {limit}.')
     if texts.get('CLAUDE.md', '').strip() != '@AGENTS.md':
         errors.append('CLAUDE.md: keep the single shared entry @AGENTS.md.')
-    required = [v for k, v in texts.items() if k in LIMITS or k.startswith('docs/exec-plans/active/')]
-    if sum(map(len, required)) > 10000:
-        errors.append('Required reading exceeds 10000 characters (AGENTS, ARCHITECTURE, active plans).')
+    if required_reading(texts) > REQUIRED_LIMIT:
+        errors.append(f"Required reading exceeds {REQUIRED_LIMIT} characters (AGENTS, ARCHITECTURE, active plans' title and Current State).")
     errors += check_writing(texts)
     for name, text in texts.items():
         if not is_document(name):
