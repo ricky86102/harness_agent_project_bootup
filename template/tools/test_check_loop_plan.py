@@ -260,7 +260,7 @@ class LoopRepoTest(unittest.TestCase):
         self.assertEqual((data['plan'], data['host'], data['budget']), (PLAN, 'codex', ledger()['budget']))
         self.assertEqual(data['tasks'], [])
         self.assertEqual(data['commands'], {})
-        self.assertEqual(data['checkpoints'], {'every_done': 5, 'commands': [], 'rerun_done_accepts': True})
+        self.assertEqual(data['checkpoints'], {'every_done': 5, 'commands': [], 'rerun_done_accepts': True, 'final_review': False})
         self.assertEqual(data['protected'], ['tools/**', '.githooks/**', '.claude/**', '.codex/**', '.agents/**',
                                              'docs/exec-plans/**', 'AGENTS.md'])
         self.assertEqual(data['gates'], {'core_invariant': ['ARCHITECTURE.md'], 'roadmap_direction': [docs.ROADMAP],

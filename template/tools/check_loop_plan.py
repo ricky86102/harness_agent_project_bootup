@@ -106,6 +106,8 @@ def validate_ledger(data) -> list[str]:
             errors.append('checkpoints.every_done must be a positive integer')
         if checkpoints.get('rerun_done_accepts') is not True:
             errors.append('checkpoints.rerun_done_accepts must be true')
+        if not isinstance(checkpoints.get('final_review', False), bool):
+            errors.append('checkpoints.final_review must be true or false')
         if not string_list(checkpoints.get('commands')):
             errors.append('checkpoints.commands must be a list of registered command ids')
         elif isinstance(commands, dict):

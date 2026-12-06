@@ -98,7 +98,7 @@ def scaffold_loop(worktree, plan, tests):
         'protected': ['tools/**', '.githooks/**', '.claude/**', '.codex/**', '.agents/**', 'docs/exec-plans/**', 'AGENTS.md'],
         'gates': {'core_invariant': ['ARCHITECTURE.md'], 'roadmap_direction': [ROADMAP],
                   'weaken_acceptance': tests, 'delete_evidence': ['docs/exec-plans/completed/**', 'docs/archive/**']},
-        'commands': {}, 'checkpoints': {'every_done': 5, 'commands': [], 'rerun_done_accepts': True}, 'tasks': [],
+        'commands': {}, 'checkpoints': {'every_done': 5, 'commands': [], 'rerun_done_accepts': True, 'final_review': False}, 'tasks': [],
     }
     ledger.parent.mkdir(exist_ok=True)
     with ledger.open('x', encoding='utf-8', newline='\n') as file:

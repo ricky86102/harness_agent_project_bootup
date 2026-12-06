@@ -204,6 +204,15 @@ class LoopUnitTest(unittest.TestCase):
                                           related=['two (accept): shared file']), full[:-5])
         self.assertEqual(len(loop.clip('x' * 500)), loop.LESSON_CHARS)
 
+    def test_fingerprint_masks_noise_but_keeps_progress(self):
+        same = loop.fingerprint('accept', 'FAIL packet 384 at 0x7ffd1234abcd in 3.2s')
+        self.assertEqual(same, loop.fingerprint('accept', 'FAIL  packet 384 at 0x7ffd9999ffff in 12.75s'))
+        self.assertNotEqual(same, loop.fingerprint('accept', 'FAIL packet 400 at 0x7ffd1234abcd in 3.2s'))
+        self.assertNotEqual(same, loop.fingerprint('scope', 'FAIL packet 384 at 0x7ffd1234abcd in 3.2s'))
+        steered = loop.build_slice(work(), '狀態', ['dep result'], '', 10000, steering=['first hint', 'second hint'])
+        self.assertLess(steered.index('second hint'), steered.index('first hint'))
+        self.assertLess(steered.index('first hint'), steered.index('dep result'))
+
     def test_result_protocol(self):
         commands = {'wait': 'script'}
         for value in [result(), block('budget')['result'], result(status='partial'), result(status='partial', wait='wait')]:
@@ -462,6 +471,59 @@ class LoopRepoTest(unittest.TestCase):
         self.assertEqual(renewed['worklog'], state['worklog'])
         self.assertEqual(renewed['tasks']['one']['ruled_out'][0], '[previous run] attempt 1 failed (accept): guess 1')
         self.assertEqual(renewed['tasks']['two']['ruled_out'], [])
+
+    def test_repeated_failure_escalates_early_and_is_flagged(self):
+        failing = command(sys.executable, '-c', "import sys; print('FAIL packet 384 in 0.5s'); sys.exit(1)")
+        self.register([work(accept=failing, max_attempts=3)], consecutive_failures=9)
+        self.drive([step(), step(), step()])
+        self.assertEqual([r['role'] for r in self.log()], ['implementer-spec', 'implementer-spec', 'implementer-core'])
+        self.assertEqual([r.get('repeated', False) for r in self.log()], [False, True, True])
+        third = (self.evidence(self.log()[2]) / 'prompt.txt').read_text(encoding='utf-8')
+        self.assertIn(loop.REPEATED, third)
+
+    def test_steering_needs_a_stopped_run_and_reaches_the_next_slice(self):
+        self.register([work(max_attempts=2, accept='git cat-file -e HEAD:missing'), work('two')], consecutive_failures=1)
+        with self.assertRaises(loop.LoopError):
+            loop.steer(self.phase, 'one', 'hint', 'user')  # no run yet
+        state = self.drive([step()])
+        self.assertEqual((state['status'], state['reason']), ('paused', 'consecutive_failures'))
+        for task_id, note, error in [('missing', 'hint', 'unknown task'), ('one', ' ', '1..500'), ('one', 'x' * 501, '1..500')]:
+            with self.subTest(task=task_id), self.assertRaisesRegex(loop.LoopError, error):
+                loop.steer(self.phase, task_id, note, 'user')
+        directory = self.records.current()
+        with locked(directory / 'lock'):
+            with self.assertRaisesRegex(loop.LoopError, 'pause it'):
+                loop.steer(self.phase, 'one', 'check the DMA barrier first', 'user')
+        self.assertEqual(loop.steer(self.phase, 'one', 'check the DMA barrier first', 'user'), 'steering recorded for one')
+        loop.control('unpause', self.phase)
+        state = self.drive([step()], resume=True)
+        prompt = (self.evidence(self.log()[1]) / 'prompt.txt').read_text(encoding='utf-8')
+        self.assertIn('Steering from the user', prompt)
+        self.assertIn('check the DMA barrier first', prompt)
+        report = json.loads(loop.control('status', self.phase))
+        self.assertEqual([(s['task'], s['by']) for s in report['steering']], [('one', 'user')])
+
+    def test_final_review_is_optional_reported_and_never_pauses(self):
+        self.register()
+        self.assertNotIn('final_review', self.drive([step(edits={'src/file': 'x'})]))
+        cases = [({'verdict': 'fail', 'issues': [{'task': 'phase', 'problem': 'missing barrier', 'fix': 'add it'}]}, 'fail'),
+                 ({'verdict': 'pass', 'issues': []}, 'pass'), ('not JSON', 'unavailable')]
+        for reply, verdict in cases:
+            with self.subTest(verdict=verdict):
+                data = json.loads((self.phase / LEDGER).read_text(encoding='utf-8'))
+                data['checkpoints']['final_review'] = True
+                data['tasks'] = [work(spec=verdict)]
+                (self.phase / LEDGER).write_text(json.dumps(data), encoding='utf-8')
+                self.git('add', LEDGER)
+                self.git('commit', '-qm', 'enable review')
+                approve(self.phase, 'reviewer')
+                state = self.drive([step(edits={'src/file': verdict}), {'result': reply}])
+                self.assertEqual(state['status'], 'awaiting acceptance')
+                self.assertEqual(state['final_review']['verdict'], verdict)
+                prompt = json.loads((Path(state['final_review']['evidence']) / 'prompt.txt').read_text(encoding='utf-8'))
+                self.assertEqual((prompt['mode'], prompt['changed_files']), ('final_review', ['src/file']))
+                self.assertIn('+' + verdict, prompt['diff'])
+                self.assertEqual(json.loads(loop.control('status', self.phase))['final_review']['verdict'], verdict)
 
     def test_secret_in_staged_attempt_blocks_before_commit_and_rolls_back(self):
         base = self.register()

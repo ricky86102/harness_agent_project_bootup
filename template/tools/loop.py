@@ -1,5 +1,6 @@
 """Approve and drive one phase ledger. Run and resume from outside the phase worktree."""
 import argparse
+from contextlib import ExitStack
 from graphlib import TopologicalSorter
 import json
 from pathlib import Path
@@ -11,7 +12,7 @@ import uuid
 
 import check_loop_plan as schema
 from loop_hosts import HostAdapter, HostUnavailable, resolve_role
-from loop_planning import adopt, plan
+from loop_planning import adopt, plan, review_issues
 from loop_process import Stopped, supervised
 from loop_sandbox import CodexSandboxRunner
 from loop_secrets import staged_findings
@@ -22,10 +23,14 @@ from loop_records import (LoopError, PhaseRecords, approve, atomic_write, classi
 RULED_OUT_KEEP = 20
 WORKLOG_KEEP = 200
 LESSON_CHARS = 200
+STEER_CHARS = 500
+REVIEW_DIFF_CHARS = 60000
+REPEATED = 'Same failure output as the previous attempt. Change approach; do not repeat it.'
 from phase import BRANCH, PhaseError, git, worktrees
 
 
-def build_slice(task, current_state, dependencies, previous, cap, wait_output=None, ruled_out=(), related=()):
+def build_slice(task, current_state, dependencies, previous, cap, wait_output=None, ruled_out=(), related=(),
+                steering=()):
     """Fill in priority order; the cap cuts the least important tail first."""
     minimum = (json.dumps(task, ensure_ascii=False, separators=(',', ':'))
                + '\nPlan Current State\n' + current_state)
@@ -34,6 +39,9 @@ def build_slice(task, current_state, dependencies, previous, cap, wait_output=No
     if len(minimum) > cap:
         return None
     parts = [minimum]
+    if steering:
+        parts.extend(['\nSteering from the user (hints only; never widens files, gates or accept)\n',
+                      '\n'.join(reversed(steering))])
     if dependencies:
         parts.extend(['\nDependencies\n', '\n'.join(dependencies)])
     if ruled_out:
@@ -44,6 +52,13 @@ def build_slice(task, current_state, dependencies, previous, cap, wait_output=No
     if related:
         parts.extend(['\nRelated worklog from other tasks\n', '\n'.join(related)])
     return ''.join(parts)[:cap]
+
+
+def fingerprint(reason, output):
+    """Identify a repeated failure; mask only noise such as addresses, hashes and durations."""
+    text = re.sub(r'0x[0-9a-fA-F]{6,}|\b[0-9a-f]{12,}\b', '<hex>', output)
+    text = re.sub(r'\b\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds)\b', '<time>', text)
+    return digest(' '.join(f'{reason} {text}'.split()).encode('utf-8'))
 
 
 def clip(text):
@@ -127,7 +142,7 @@ def initialize(records, paths=None):
         worklog, lessons = previous_lessons(records)
         state = {'run_id': run_id, 'branch': records.branch, 'head': head,
                  'approval_path': approval_path, 'approval_blob': git('rev-parse', 'HEAD:' + approval_path, cwd=phase),
-                 'status': 'ready', 'reason': '', 'active_seconds': 0.0, 'launches': 0, 'consecutive_failures': 0,
+                 'start_head': head, 'status': 'ready', 'reason': '', 'active_seconds': 0.0, 'launches': 0, 'consecutive_failures': 0,
                  'open_attempt': None, 'log_offset': 0, 'wait_seconds': 0.0, 'new_done': 0,
                  'inheritance': inheritance_candidates(records, ledger['tasks'], head),
                  'worklog': worklog[-WORKLOG_KEEP:],
@@ -201,6 +216,8 @@ class Driver:
                 if not self.checkpoint():
                     return self.stop('paused', 'checkpoint')
                 if final:
+                    if self.final_review() == 'PAUSE':
+                        return self.stop('paused', 'PAUSE')
                     return self.stop('awaiting acceptance', 'all done')
             if self.state['launches'] >= self.budget['max_launches']:
                 return self.stop('incomplete', 'max_launches')
@@ -218,7 +235,8 @@ class Driver:
         waiting = p.get('wait_context')
         deps = [f'{d}: {self.progress[d]["summary"]}' for d in task['deps']]
         prompt = build_slice(task, self.current_state, deps, p['previous'], self.budget['slice_chars'],
-                             waiting['output'] if waiting else None, p.get('ruled_out', []), self.related(task))
+                             waiting['output'] if waiting else None, p.get('ruled_out', []), self.related(task),
+                             p.get('steer', []))
         if prompt is None:
             if waiting:
                 rollback(self.phase, waiting['base'], self.directory / waiting['evidence'], waiting['ignored_before'])
@@ -226,7 +244,7 @@ class Driver:
             p.update(status='failed', reason='slice')
             self.save()
             return
-        role = task['tier'] if p['failures'] < 2 else 'implementer-core'
+        role = task['tier'] if p['failures'] < 2 and not p.get('repeated') else 'implementer-core'
         definition = resolve_role(self.ledger['host'], role)
         attempt_id = uuid.uuid4().hex
         ignored = ignored_paths(self.phase)
@@ -302,6 +320,50 @@ class Driver:
         self.finish(task, record, result, reason)
         if 'host_error' in record:
             raise HostUnavailable(record['host_error'])
+
+    def final_review(self):
+        """Optional independent read-only review of the cumulative diff. A fail is reported, never a pause."""
+        if not self.ledger['checkpoints'].get('final_review') or 'final_review' in self.state:
+            return None
+        base, head = self.state.get('start_head'), self.state['head']
+        evidence = self.directory / 'evidence' / ('final-review-' + uuid.uuid4().hex)
+        evidence.mkdir()
+        review = {'base': base, 'head': head, 'evidence': str(evidence)}
+        if not base:
+            review.update(verdict='unavailable', error='run has no recorded start head')
+        else:
+            diff = git('diff', base, head, cwd=self.phase)
+            sections = {'mode': 'final_review', 'phase_plan': (self.directory / 'plan.md').read_text(encoding='utf-8-sig'),
+                        'tasks': [{key: task[key] for key in ('id', 'spec', 'accept')} for task in self.tasks.values()],
+                        'changed_files': git('diff', '--name-only', base, head, cwd=self.phase).splitlines(),
+                        'diff': diff[:REVIEW_DIFF_CHARS], 'diff_truncated': len(diff) > REVIEW_DIFF_CHARS}
+            prompt = json.dumps(sections, ensure_ascii=False)
+            atomic_write(evidence / 'prompt.txt', prompt.encode('utf-8'))
+            ignored = ignored_paths(self.phase)
+            timeout = self.budget['launch_timeout_min'] * 60
+            started = time.monotonic()
+            reply = None
+            try:
+                definition = resolve_role(self.ledger['host'], 'loop-reviewer')
+                args = ('loop-reviewer', definition.model, definition.effort, prompt, self.phase, timeout)
+                reply = supervised(self.host.launch, args, self.pause, timeout)
+                review_issues(reply if isinstance(reply, dict) else {})
+                review.update(verdict=reply['verdict'], issues=reply['issues'])
+            except Stopped as error:
+                if str(error) == 'PAUSE':
+                    return 'PAUSE'
+                review.update(verdict='unavailable', error=str(error))
+            except (HostUnavailable, ValueError) as error:
+                review.update(verdict='unavailable', error=str(error))
+            finally:
+                self.state['active_seconds'] += time.monotonic() - started
+                atomic_write(evidence / 'result.json', json_bytes(reply))
+            if not clean(self.phase) or git('rev-parse', 'HEAD', cwd=self.phase) != head:
+                rollback(self.phase, head, evidence, ignored)
+                review.update(verdict='unavailable', error='reviewer changed the worktree')
+        self.state['final_review'] = review
+        self.save()
+        return None
 
     def related(self, task):
         """Lessons from other tasks whose attempts touched this task's files, newest first."""
@@ -545,6 +607,13 @@ class Driver:
             else:
                 p['failures'] += 1
                 self.state['consecutive_failures'] += 1
+                output = record['commands'][-1]['output'] if record['commands'] else ''
+                mark = fingerprint(reason, output) if output.strip() else None
+                if mark and mark == p.get('fingerprint'):
+                    # No new evidence: escalate the next attempt instead of repeating the same tier.
+                    p['repeated'] = record['repeated'] = True
+                    previous.insert(1, REPEATED)
+                p['fingerprint'] = mark
             p['previous'] = '\n'.join(previous)[:self.budget['slice_chars']]
         else:
             status = 'done'
@@ -636,6 +705,29 @@ def drive(phase, *, resume=False, runner=None, host=None, settings=None):
                 raise
 
 
+def steer(phase, task_id, note, by):
+    """Record a user hint for the next attempts of one task. The run must be stopped."""
+    note = note.strip()
+    if not note or len(note) > STEER_CHARS:
+        raise LoopError(f'steering note must be 1..{STEER_CHARS} characters')
+    directory = PhaseRecords(phase).current()
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(locked(directory / 'lock'))
+        except LoopError as error:
+            raise LoopError('the run is active; pause it and wait for it to stop before steering') from error
+        state = json.loads((directory / 'state.json').read_bytes())
+        progress = state['tasks'].get(task_id)
+        if progress is None:
+            raise LoopError(f'unknown task {task_id!r}')
+        if progress['status'] == 'done':
+            raise LoopError(f'task {task_id!r} is already done')
+        state.setdefault('steering', []).append({'task': task_id, 'note': note, 'by': by, 'at': now()})
+        progress.setdefault('steer', []).append(note)
+        atomic_write(directory / 'state.json', json_bytes(state))
+    return f'steering recorded for {task_id}'
+
+
 def control(command, phase):
     records = PhaseRecords(phase)
     directory = records.current()
@@ -656,7 +748,10 @@ def control(command, phase):
               'pause_requested': flag.exists(), 'tasks': {k: v['status'] for k, v in state['tasks'].items()}}
     if state['reason'] == 'checkpoint':
         report['checkpoint'] = state['checkpoint']
-    return json.dumps(report)
+    for key in ('steering', 'final_review'):
+        if state.get(key):
+            report[key] = state[key]
+    return json.dumps(report, ensure_ascii=False)
 
 
 def default_phase():
@@ -669,7 +764,7 @@ def default_phase():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    for name in ('plan', 'adopt', 'approve', 'run', 'resume', 'status', 'pause', 'unpause'):
+    for name in ('plan', 'adopt', 'approve', 'run', 'resume', 'status', 'pause', 'unpause', 'steer'):
         sub = commands.add_parser(name)
         sub.add_argument('--phase', type=Path, required=name in ('run', 'resume', 'plan', 'adopt'))
         if name in ('run', 'resume', 'plan'):
@@ -677,8 +772,11 @@ def main(argv=None):
         if name == 'adopt':
             sub.add_argument('plan_id')
             sub.add_argument('--round', dest='round_number', type=int)
-        if name == 'approve':
+        if name in ('approve', 'steer'):
             sub.add_argument('--by', required=True)
+        if name == 'steer':
+            sub.add_argument('task')
+            sub.add_argument('note')
     args = parser.parse_args(argv)
     try:
         phase = args.phase or default_phase()
@@ -692,6 +790,8 @@ def main(argv=None):
             print(adopt(phase, args.plan_id, args.round_number))
         elif args.command == 'approve':
             print(approve(phase, args.by))
+        elif args.command == 'steer':
+            print(steer(phase, args.task, args.note, args.by))
         elif args.command in ('run', 'resume'):
             print(drive(phase, resume=args.command == 'resume', settings=args.settings)['status'])
         else:
