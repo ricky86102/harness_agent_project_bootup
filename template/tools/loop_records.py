@@ -287,6 +287,19 @@ def inheritance_candidates(records, tasks, head):
                   'source_run': previous.name} for key in eligible if proofs[key] in commits}
 
 
+def previous_lessons(records):
+    """Carry the last run's worklog and the dead ends of its unfinished tasks into a renewed run."""
+    if not (records.control / 'current').exists():
+        return [], {}
+    old = json.loads((records.current() / 'state.json').read_bytes())
+    if old['branch'] != records.branch:
+        return [], {}
+    tag = '[previous run] '
+    lessons = {key: [item if item.startswith(tag) else tag + item for item in p.get('ruled_out', [])]
+               for key, p in old['tasks'].items() if p['status'] != 'done' and p.get('ruled_out')}
+    return list(old.get('worklog', [])), lessons
+
+
 def flush_log(directory, state):
     """Replay a pending append at its saved offset, including after a torn write."""
     entry = state.get('pending_log')

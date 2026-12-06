@@ -32,7 +32,7 @@ def work(name='one', deps=(), **overrides):
 
 def result(name='one', status='done', **fields):
     return {'task': name, 'status': status, 'summary': name + ' summary',
-            'gate': None, 'evidence': '', 'question': '', 'wait': None} | fields
+            'gate': None, 'evidence': '', 'question': '', 'wait': None, 'hypothesis': '', 'ruled_out': []} | fields
 
 
 def step(name='one', edits=None):
@@ -192,13 +192,27 @@ class LoopUnitTest(unittest.TestCase):
         full = loop.build_slice(item, '狀態', ['dep result'], 'x' * 10, 10000)
         self.assertEqual(loop.build_slice(item, '狀態', ['dep result'], 'x' * 10, len(full) - 2), full[:-2])
 
+    def test_slice_orders_lessons_and_truncates_related_worklog_first(self):
+        item = work()
+        full = loop.build_slice(item, '狀態', ['dep'], 'last attempt', 10000, ruled_out=['old', 'new'],
+                                related=['two (accept): shared file'])
+        self.assertLess(full.index('dep'), full.index('new'))
+        self.assertLess(full.index('new'), full.index('old'))
+        self.assertLess(full.index('old'), full.index('last attempt'))
+        self.assertTrue(full.endswith('two (accept): shared file'))
+        self.assertEqual(loop.build_slice(item, '狀態', ['dep'], 'last attempt', len(full) - 5, ruled_out=['old', 'new'],
+                                          related=['two (accept): shared file']), full[:-5])
+        self.assertEqual(len(loop.clip('x' * 500)), loop.LESSON_CHARS)
+
     def test_result_protocol(self):
         commands = {'wait': 'script'}
         for value in [result(), block('budget')['result'], result(status='partial'), result(status='partial', wait='wait')]:
             self.assertTrue(loop.valid_result(value, 'one', commands))
         for value in [None, 'done', {}, result('other'), result(status='unknown'), result(summary='x' * 301),
                       result(status='blocked'), result(status='blocked', gate='other', evidence='e', question='q'),
-                      result(wait='wait'), result(status='partial', wait=[]), result(status='partial', wait='unknown')]:
+                      result(wait='wait'), result(status='partial', wait=[]), result(status='partial', wait='unknown'),
+                      result(hypothesis='x' * 301), result(ruled_out='x'), result(ruled_out=['x'] * 6),
+                      result(ruled_out=['x' * 201]), result(ruled_out=[1])]:
             with self.subTest(value=value):
                 self.assertFalse(loop.valid_result(value, 'one', commands))
         for key in result():
@@ -425,6 +439,29 @@ class LoopRepoTest(unittest.TestCase):
         self.assertEqual(self.git('status', '--porcelain'), '')
         with zipfile.ZipFile(self.evidence(self.log()[0]) / 'untracked.zip') as archive:
             self.assertEqual(archive.read('src/file'), b'evidence')
+
+    def test_dead_ends_accumulate_across_attempts_tasks_and_runs(self):
+        failing = 'git cat-file -e HEAD:missing'
+        self.register([work(accept=failing), work('two', files=['src/**'], max_attempts=1)])
+        tried = [{'result': result(hypothesis=f'guess {n}', ruled_out=[f'approach {n} fails']),
+                  'edits': {'src/shared': str(n)}} for n in (1, 2, 3)]
+        state = self.drive(tried + [step('two')])
+        third = (self.evidence(self.log()[2]) / 'prompt.txt').read_text(encoding='utf-8')
+        for lesson in ('attempt 1 failed (accept): guess 1', 'approach 1 fails', 'approach 2 fails'):
+            self.assertIn(lesson, third)
+        self.assertNotIn('approach 3 fails', third)
+        self.assertLess(third.index('approach 2 fails'), third.index('approach 1 fails'))
+        sibling = (self.evidence(self.log()[3]) / 'prompt.txt').read_text(encoding='utf-8')
+        self.assertIn('one (accept): approach 3 fails', sibling)
+        self.assertEqual(state['tasks']['one']['ruled_out'][-1], 'approach 3 fails')
+        self.assertEqual([entry['task'] for entry in state['worklog']], ['one'] * 3)
+        self.assertEqual(state['worklog'][0]['files'], ['src/shared'])
+
+        self.register([work(accept=failing, spec='revised after dead ends'), work('two', files=['src/**'])])
+        renewed = json.loads((loop.initialize(self.records) / 'state.json').read_bytes())
+        self.assertEqual(renewed['worklog'], state['worklog'])
+        self.assertEqual(renewed['tasks']['one']['ruled_out'][0], '[previous run] attempt 1 failed (accept): guess 1')
+        self.assertEqual(renewed['tasks']['two']['ruled_out'], [])
 
     def test_secret_in_staged_attempt_blocks_before_commit_and_rolls_back(self):
         base = self.register()

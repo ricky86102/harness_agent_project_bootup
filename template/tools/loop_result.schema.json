@@ -7,8 +7,10 @@
     "gate": {"type": ["string", "null"], "enum": ["roadmap_direction", "weaken_acceptance", "core_invariant", "delete_evidence", "budget", "external_decision", null]},
     "evidence": {"type": "string"},
     "question": {"type": "string"},
-    "wait": {"type": ["string", "null"]}
+    "wait": {"type": ["string", "null"]},
+    "hypothesis": {"type": "string", "maxLength": 300},
+    "ruled_out": {"type": "array", "maxItems": 5, "items": {"type": "string", "maxLength": 200}}
   },
-  "required": ["task", "status", "summary", "gate", "evidence", "question", "wait"],
+  "required": ["task", "status", "summary", "gate", "evidence", "question", "wait", "hypothesis", "ruled_out"],
   "additionalProperties": false
 }

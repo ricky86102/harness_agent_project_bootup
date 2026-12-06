@@ -79,7 +79,9 @@ def resolve_role(host, role, root=ROOT):
             instructions += ('\nFor this loop launch, replace the interactive text report with the worker JSON '
                              'result. Copy the task id. A blocked result needs a gate, evidence and a question. '
                              'For a partial result, wait can only name a registered command. Otherwise use null. '
-                             'Never commit or delegate.')
+                             'Put your current read of the problem in hypothesis. List each approach this attempt '
+                             'disproved in ruled_out, one line each with its evidence. Never retry an approach the '
+                             'slice lists as ruled out without new evidence. Never commit or delegate.')
         return Role(meta['model'], effort, instructions, budget, read_only, tools, turns)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         raise HostUnavailable(f'host unavailable: {host}/{role}: {error}') from error
@@ -333,7 +335,7 @@ class HostAdapter:
                 raise HostUnavailable(f'host unavailable: {self.host}: {detail[-500:]}')
             result = None
         fields = ADVISORY_SCHEMAS[role]['required'] if role in ADVISORS else (
-            'task', 'status', 'summary', 'gate', 'wait', 'evidence', 'question')
+            'task', 'status', 'summary', 'gate', 'wait', 'evidence', 'question', 'hypothesis', 'ruled_out')
         reply = {k: result[k] for k in fields if k in result} if isinstance(result, dict) else {}
         reply.update(exit_code=run.returncode, turns=turns, tool_calls=calls, tool_budget=budget, result_text=text)
         if failed:

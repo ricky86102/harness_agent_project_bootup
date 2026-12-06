@@ -219,8 +219,9 @@ class SecretTest(unittest.TestCase):
             evidence.mkdir()
             driver.progress = {'one': {'attempts': 1, 'blocks': []}}
             driver.budget, driver.ledger = {'slice_chars': 4000}, {'commands': {}}
-            driver.save, driver.close_attempt = Mock(), Mock()
-            record = {'base': 'base', 'evidence': 'attempt', 'task': 'one', 'commands': [], 'files_changed': ['file']}
+            driver.save, driver.close_attempt, driver.state = Mock(), Mock(), {}
+            record = {'base': 'base', 'evidence': 'attempt', 'task': 'one', 'commands': [], 'files_changed': ['file'],
+                      'attempt_id': 'a1'}
             hit = {'path': 'file', 'line': 1, 'pattern': 'private key'}
             with patch.object(loop, 'git') as stage, patch.object(loop, 'staged_findings', return_value=[hit]), \
                     patch.object(subprocess, 'run') as commit, patch.object(loop, 'rollback') as rollback:

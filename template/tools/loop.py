@@ -16,12 +16,17 @@ from loop_process import Stopped, supervised
 from loop_sandbox import CodexSandboxRunner
 from loop_secrets import staged_findings
 from loop_records import (LoopError, PhaseRecords, approve, atomic_write, classify_changes, clean, digest,
-                          flush_log, ignored_paths, inheritance_candidates, inputs, json_bytes, locked, now,
-                          rollback, trailer_commit, validate_snapshot)
+                          flush_log, ignored_paths, inheritance_candidates, inputs, json_bytes, locked, matches, now,
+                          previous_lessons, rollback, trailer_commit, validate_snapshot)
+
+RULED_OUT_KEEP = 20
+WORKLOG_KEEP = 200
+LESSON_CHARS = 200
 from phase import BRANCH, PhaseError, git, worktrees
 
 
-def build_slice(task, current_state, dependencies, previous, cap, wait_output=None):
+def build_slice(task, current_state, dependencies, previous, cap, wait_output=None, ruled_out=(), related=()):
+    """Fill in priority order; the cap cuts the least important tail first."""
     minimum = (json.dumps(task, ensure_ascii=False, separators=(',', ':'))
                + '\nPlan Current State\n' + current_state)
     if wait_output:
@@ -31,17 +36,31 @@ def build_slice(task, current_state, dependencies, previous, cap, wait_output=No
     parts = [minimum]
     if dependencies:
         parts.extend(['\nDependencies\n', '\n'.join(dependencies)])
+    if ruled_out:
+        # Newest first, so truncation drops the oldest dead ends.
+        parts.extend(['\nRuled out for this task (do not retry without new evidence)\n', '\n'.join(reversed(ruled_out))])
     if previous:
         parts.extend(['\nPrevious attempt\n', previous])
+    if related:
+        parts.extend(['\nRelated worklog from other tasks\n', '\n'.join(related)])
     return ''.join(parts)[:cap]
+
+
+def clip(text):
+    text = ' '.join(str(text).split())
+    return text if len(text) <= LESSON_CHARS else text[:LESSON_CHARS - 1] + '…'
 
 
 def valid_result(value, task_id, commands):
     if not isinstance(value, dict) or value.get('task') != task_id:
         return False
-    if not all(isinstance(value.get(key), str) for key in ('summary', 'evidence', 'question')):
+    if not all(isinstance(value.get(key), str) for key in ('summary', 'evidence', 'question', 'hypothesis')):
         return False
-    if len(value['summary']) > 300 or 'gate' not in value or 'wait' not in value:
+    if len(value['summary']) > 300 or len(value['hypothesis']) > 300 or 'gate' not in value or 'wait' not in value:
+        return False
+    ruled_out = value.get('ruled_out')
+    if not isinstance(ruled_out, list) or len(ruled_out) > 5 or not all(
+            isinstance(item, str) and len(item) <= LESSON_CHARS for item in ruled_out):
         return False
     gate, wait = value['gate'], value['wait']
     if value.get('status') == 'blocked':
@@ -105,13 +124,17 @@ def initialize(records, paths=None):
             atomic_write(directory / name, data)
         approval_path = paths['approval.json'].relative_to(phase).as_posix()
         head = git('rev-parse', 'HEAD', cwd=phase)
+        worklog, lessons = previous_lessons(records)
         state = {'run_id': run_id, 'branch': records.branch, 'head': head,
                  'approval_path': approval_path, 'approval_blob': git('rev-parse', 'HEAD:' + approval_path, cwd=phase),
                  'status': 'ready', 'reason': '', 'active_seconds': 0.0, 'launches': 0, 'consecutive_failures': 0,
                  'open_attempt': None, 'log_offset': 0, 'wait_seconds': 0.0, 'new_done': 0,
                  'inheritance': inheritance_candidates(records, ledger['tasks'], head),
+                 'worklog': worklog[-WORKLOG_KEEP:],
                  'tasks': {t['id']: {'status': 'todo', 'attempts': 0, 'failures': 0, 'reason': '',
-                                     'blocks': [], 'summary': '', 'previous': ''} for t in ledger['tasks']}}
+                                     'blocks': [], 'summary': '', 'previous': '',
+                                     'ruled_out': lessons.get(t['id'], [])[-RULED_OUT_KEEP:]}
+                           for t in ledger['tasks']}}
         (directory / 'evidence').mkdir(exist_ok=True)
         (directory / 'log.jsonl').touch()
         atomic_write(directory / 'state.json', json_bytes(state))
@@ -195,7 +218,7 @@ class Driver:
         waiting = p.get('wait_context')
         deps = [f'{d}: {self.progress[d]["summary"]}' for d in task['deps']]
         prompt = build_slice(task, self.current_state, deps, p['previous'], self.budget['slice_chars'],
-                             waiting['output'] if waiting else None)
+                             waiting['output'] if waiting else None, p.get('ruled_out', []), self.related(task))
         if prompt is None:
             if waiting:
                 rollback(self.phase, waiting['base'], self.directory / waiting['evidence'], waiting['ignored_before'])
@@ -279,6 +302,31 @@ class Driver:
         self.finish(task, record, result, reason)
         if 'host_error' in record:
             raise HostUnavailable(record['host_error'])
+
+    def related(self, task):
+        """Lessons from other tasks whose attempts touched this task's files, newest first."""
+        lines = []
+        for entry in reversed(self.state.get('worklog', [])):
+            if entry['task'] != task['id'] and any(matches(name, glob) for name in entry['files'] for glob in task['files']):
+                lines.extend(f"{entry['task']} ({entry['outcome']}): {item}" for item in entry['lessons'])
+        return lines
+
+    def record_lessons(self, task, record, result, reason):
+        """Keep what each attempt disproved; a fresh worker never sees older attempts otherwise."""
+        if reason == 'host unavailable':
+            return
+        p = self.progress[task['id']]
+        valid = valid_result(result, task['id'], self.ledger['commands'])
+        lessons = [clip(item) for item in result['ruled_out'] if item.strip()] if valid else []
+        if reason:
+            hypothesis = result['hypothesis'].strip() if valid else ''
+            lessons.insert(0, clip(f"attempt {p['attempts']} failed ({reason})" + (f': {hypothesis}' if hypothesis else '')))
+            p['ruled_out'] = (p.get('ruled_out', []) + lessons)[-RULED_OUT_KEEP:]
+        if lessons:
+            worklog = self.state.setdefault('worklog', [])
+            worklog.append({'run': self.directory.name, 'task': task['id'], 'attempt_id': record['attempt_id'],
+                            'outcome': reason or 'done', 'files': record['files_changed'], 'lessons': lessons})
+            del worklog[:-WORKLOG_KEEP]
 
     def classify(self, task, record, expected_head=None, result=None, pristine=False):
         evidence = self.directory / record['evidence']
@@ -464,6 +512,7 @@ class Driver:
         p = self.progress[task['id']]
         evidence = self.directory / record['evidence']
         p.pop('wait_context', None)
+        self.record_lessons(task, record, result, reason)
         if reason:
             record['rollback_reason'] = reason
             self.save()
