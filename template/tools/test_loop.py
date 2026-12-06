@@ -503,6 +503,31 @@ class LoopRepoTest(unittest.TestCase):
         report = json.loads(loop.control('status', self.phase))
         self.assertEqual([(s['task'], s['by']) for s in report['steering']], [('one', 'user')])
 
+    def test_report_gives_outcomes_evidence_and_signals(self):
+        failing = command(sys.executable, '-c', 'import sys; print("still broken"); sys.exit(1)')
+        self.register([work('one'), work('two', accept=failing, max_attempts=2)])
+        state = self.drive([step(edits={'src/one': 'x'}), {'result': result('two'), 'edits': {'src/two': 'y'}},
+                            dict(block('budget'), result=dict(block('budget')['result'], task='two'))])
+        self.assertEqual(state['status'], 'paused')
+        report = json.loads(loop.report(self.phase))
+        self.assertEqual((report['status'], report['counts']), ('paused', {'done': 1, 'blocked': 1}))
+        self.assertEqual(report['time']['launches'], 3)
+        one = report['done']['one']
+        self.assertEqual((one['summary'], one['files_changed'], one['accept']['exit_code']),
+                         ('one summary', ['src/one'], 0))
+        self.assertEqual(one['commit'], self.git('rev-parse', 'HEAD'))
+        blocked = report['blocked']['two']
+        self.assertEqual((blocked['gate'], blocked['question'], blocked['evidence']), ('budget', 'Approve it?', 'claim evidence'))
+        self.assertTrue(Path(blocked['evidence_dir']).is_dir())
+        log = self.log()
+        self.assertEqual(report['signals']['false_done'], [log[1]['attempt_id']])
+        self.assertEqual(report['signals']['idle_stops'], [])
+        self.assertIn('checkpoint', report)
+        self.assertNotIn('diff', report)
+        with patch.object(sys, 'argv', ['loop.py']), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(loop.main(['report', '--phase', str(self.phase)]))
+        self.assertEqual(json.loads(out.getvalue())['run_id'], report['run_id'])
+
     def test_final_review_is_optional_reported_and_never_pauses(self):
         self.register()
         self.assertNotIn('final_review', self.drive([step(edits={'src/file': 'x'})]))

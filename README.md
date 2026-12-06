@@ -121,6 +121,17 @@ While OpenAI outlined the macro principles of harness engineering, this toolkit 
     - Bootstrap preserves existing configuration. Merge defaults explicitly when adopting them in an existing project, and use a trusted project with a client that supports custom agents.
     - Configuration references: [custom agents](https://learn.chatgpt.com/docs/agent-configuration/subagents), [config reference](https://learn.chatgpt.com/docs/config-file/config-reference), and [skill discovery](https://learn.chatgpt.com/docs/build-skills).
 
+12. **Loop Mode: Unattended Multi-Hour Phases (`docs/loop-mode.md`, `tools/loop.py`)**:
+    - One user-approved phase runs unattended from a task ledger (`active/<plan-stem>/tasks.json`). The next phase needs its own approval.
+    - **Planning**: `python tools/phase.py start <slug> --loop` scaffolds the worktree and ledger. `python tools/loop.py plan` has a fresh `loop-planner` draft a candidate and a read-only `loop-reviewer` critique it, for up to 3 rounds. The session model adopts the reviewed revision (`adopt`), and `approve --by <name>` binds the exact plan and ledger hashes. Any later change needs fresh approval and a new run. `tools/check_loop_plan.py` validates ledgers and approvals in pre-commit and `verify.py`.
+    - **Driver**: `python tools/loop.py run|resume --phase <worktree>` runs from the main worktree, never from the phase worktree. Each attempt launches one fresh worker for one task with a capped slice prompt. The worker returns JSON (`loop_result.schema.json`: claim, evidence, `hypothesis`, `ruled_out`). Only the driver commits, with an `Attempt-Id:` trailer, and only after the task's `accept` command passes. A failed attempt is rolled back to its base commit and its evidence is kept.
+    - **Records** live outside the worktree in `<git-common-dir>/harness-loop/<run-id>/` (`state.json`, `log.jsonl`, `evidence/`), so workers cannot edit them. A crash or restart resumes from these records; a renewed run inherits done tasks whose `accept` still passes.
+    - **Isolation is mandatory**: workers and driver commands run in an OS sandbox (`.claude/loop-settings.json`, `codex sandbox`, `tools/loop_sandbox.py`) without network access. A failed self-test refuses the run. Protected paths are probed or classified after every worker and command. A staged secret scan (`tools/loop_secrets.py`) rolls back and pauses.
+    - **Long-chain memory**: later slices carry the task's dead ends (`ruled_out`, kept across attempts and runs) and same-file lessons from other tasks. When a failure produces the same output as the previous attempt (noise masked), the next attempt escalates to `implementer-core`.
+    - **Human steering**: `pause`, `status`, then `steer <task> "<note>" --by <name>` on a stopped run adds a hint to that task's next slices. A note never widens files, gates or `accept`. `unpause` and `resume` continue.
+    - **Gates and breakers**: crossing a hard gate pauses for the user. An unsupported block gets one fresh retry; the same gate claimed again pauses. `consecutive_failures` is the only hard breaker. Budgets cap active hours, launches and per-launch time. Checkpoints rerun registered commands and every done task's `accept` after every N done tasks.
+    - **End states**: `awaiting acceptance`, `paused` or `incomplete`. With `checkpoints.final_review`, `loop-reviewer` reviews the cumulative diff before acceptance; its verdict is reported and never pauses the run. `python tools/loop.py report` gives outcomes and evidence without diffs: per-task summaries, artifacts and `accept` excerpts, checkpoint results, blocks with gate and question, failures, active and wait time, and laziness signals (false `done`, idle stops, blocked and done rates per active hour). The session model reruns acceptance and `verify.py` before the phase handoff.
+
 ---
 
 ## Repository Files
@@ -150,12 +161,13 @@ my-project/
 ├── .claude/
 │   ├── settings.json          # Claude Code hooks: agent_guard (shell), agent_budget (every tool)
 │   ├── agent-budgets.json     # Tool-call budgets and stuck-signal thresholds per tier agent
-│   ├── agents/                # implementer-opus, implementer-sonnet, researcher-haiku
+│   ├── loop-settings.json     # Pinned sandbox settings for loop workers (no network)
+│   ├── agents/                # implementer-opus, implementer-sonnet, researcher-haiku, loop-planner, loop-reviewer
 │   └── skills/doc-review/     # Skill: run the document review before committing
 ├── .codex/
 │   ├── config.toml            # Concurrent subagent limit; preserves host model and permissions
 │   ├── agent-budgets.json     # Allowed Codex roles and behavioral step budgets
-│   └── agents/               # researcher-terra, implementer-sol, implementer-astra (TOML)
+│   └── agents/               # researcher-terra, implementer-sol, implementer-astra, loop-planner, loop-reviewer (TOML)
 ├── .agents/skills/doc-review/ # Codex skill: staged documentation review
 ├── .githooks/
 │   ├── pre-commit             # Main branch: phase squash only; docs & architecture checks; LLM document review
@@ -166,7 +178,16 @@ my-project/
 │   ├── check_docs.py          # Enforces doc budget, planning rules & auto-rotates old logs
 │   ├── check_architecture.py  # AST / comment-aware checker for Core purity & UI boundaries
 │   ├── git_guard.py           # Git hook logic for the phase / runtime workflow
-│   ├── phase.py               # start / status / finish a phase worktree (squash merge)
+│   ├── phase.py               # start [--loop] / status / finish a phase worktree (squash merge)
+│   ├── check_loop_plan.py     # Loop ledger and approval validation
+│   ├── loop.py                # Loop driver: plan / adopt / approve / run / resume / status / report / pause / unpause / steer
+│   ├── loop_hosts.py          # Role resolution and fresh Claude / Codex worker launches
+│   ├── loop_planning.py       # loop-planner / loop-reviewer planning rounds
+│   ├── loop_process.py        # Process-tree supervision, timeouts, PAUSE
+│   ├── loop_records.py        # Run records, approval hashes, change classification, rollback
+│   ├── loop_sandbox.py        # Codex sandbox runner and self-test
+│   ├── loop_secrets.py        # Secret scan of staged additions
+│   ├── loop_result.schema.json# Worker reply schema
 │   ├── runs.py                # setup / record / status for the orphan runs branch worktree
 │   ├── agent_guard.py         # Claude Code guard against hook bypass and non-squash merges
 │   ├── doc_review.py          # LLM cleanliness review of staged document diffs (pre-commit)
@@ -178,6 +199,7 @@ my-project/
 │   ├── test_doc_review.py     # Regression tests for the document reviewer (fake CLI)
 │   ├── test_agent_budget.py   # Regression tests for model routing and step budgets
 │   ├── test_codex_config.py   # Codex definition, allowlist and built-in model consistency
+│   ├── test_loop*.py, test_check_loop_plan.py # Loop driver, hosts, planning, safety and ledger tests (no model calls)
 │   └── verify.py              # Single pipeline command to run all validations
 ├── docs/
 │   ├── README.md              # Navigation-only document index (consult on-demand)
@@ -185,6 +207,7 @@ my-project/
 │   ├── autonomous-mode.md     # Owner: /goal and unattended execution rules
 │   ├── work-modes.md          # Owner: phase vs runtime, worktree and squash-merge rules
 │   ├── model-routing.md       # Owner: model tiers, delegation, step budgets, reports
+│   ├── loop-mode.md           # Owner: unattended loop phases, approval, gates, end states
 │   ├── hosts/
 │   │   ├── README.md         # Host selection and shared skill/MCP authorization defaults
 │   │   ├── claude.md         # Claude role mapping and hook enforcement
@@ -267,6 +290,19 @@ You can now immediately instruct Codex, Cursor, Claude, or Copilot:
   python tools/phase.py start subtitle-pipeline
   python tools/phase.py status
   python tools/phase.py finish "add subtitle pipeline"
+  ```
+- **Loop phase** (from the main worktree):
+  ```bash
+  python tools/phase.py start subtitle-pipeline --loop
+  python tools/loop.py plan --phase ../my-project.worktrees/phase-2-subtitle-pipeline
+  python tools/loop.py approve --by alice
+  python tools/loop.py run --phase ../my-project.worktrees/phase-2-subtitle-pipeline
+  python tools/loop.py status
+  python tools/loop.py pause
+  python tools/loop.py steer <task> "<hint>" --by alice
+  python tools/loop.py unpause
+  python tools/loop.py resume --phase ../my-project.worktrees/phase-2-subtitle-pipeline
+  python tools/loop.py report
   ```
 
 ---

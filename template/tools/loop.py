@@ -24,6 +24,7 @@ RULED_OUT_KEEP = 20
 WORKLOG_KEEP = 200
 LESSON_CHARS = 200
 STEER_CHARS = 500
+REPORT_CHARS = 600
 REVIEW_DIFF_CHARS = 60000
 REPEATED = 'Same failure output as the previous attempt. Change approach; do not repeat it.'
 from phase import BRANCH, PhaseError, git, worktrees
@@ -754,6 +755,60 @@ def control(command, phase):
     return json.dumps(report, ensure_ascii=False)
 
 
+def accept_excerpt(entry):
+    item = next((c for c in reversed(entry.get('commands', [])) if c['kind'] == 'accept'), None)
+    return item and {'command': item['command'], 'exit_code': item['exit_code'], 'output': item['output'][-REPORT_CHARS:]}
+
+
+def report(phase):
+    """Outcomes and evidence of the current run, read from its records; never a diff."""
+    directory = PhaseRecords(phase).current()
+    state = json.loads((directory / 'state.json').read_bytes())
+    data = (directory / 'log.jsonl').read_bytes()[:state.get('log_offset', 0)]
+    log = [json.loads(line) for line in data.decode('utf-8').splitlines() if line.strip()]
+    attempts = [entry for entry in log if entry.get('kind') in ('work', 'retry', 'resume-after-wait')]
+    progress = state['tasks']
+    counts = {}
+    for p in progress.values():
+        counts[p['status']] = counts.get(p['status'], 0) + 1
+    done, blocks, failures = {}, {}, {}
+    for key, p in progress.items():
+        entries = [entry for entry in log if entry.get('task') == key]
+        last = entries[-1] if entries else {}
+        if p['status'] == 'done':
+            proof = next((e for e in reversed(entries) if e.get('final_status') == 'done'), {})
+            done[key] = {'summary': p['summary'], 'reason': p['reason'], 'commit': p.get('commit'),
+                         'files_changed': proof.get('files_changed', []), 'accept': accept_excerpt(proof)}
+        elif p['status'] == 'blocked':
+            result_path = directory / last['evidence'] / 'result.json' if last.get('evidence') else None
+            result = json.loads(result_path.read_bytes()) if result_path and result_path.exists() else None
+            result = result if isinstance(result, dict) else {}
+            blocks[key] = {'gate': p.get('gate'), 'evidence': result.get('evidence'), 'question': result.get('question'),
+                           'evidence_dir': str(directory / last['evidence']) if last.get('evidence') else None}
+        elif p['status'] in ('failed', 'stranded') or p['reason']:
+            failures[key] = {'status': p['status'], 'reason': p['reason'], 'attempts': p['attempts'],
+                             'failures': p['failures'], 'previous': p['previous'][-REPORT_CHARS:]}
+    hours = state['active_seconds'] / 3600
+    false_done = [e['attempt_id'] for e in attempts if e.get('claimed_status') == 'done' and e.get('reason') == 'accept']
+    idle = [e['attempt_id'] for e in attempts
+            if e.get('final_status') != 'done' and not e.get('files_changed') and e.get('tool_budget')
+            and isinstance(e.get('tool_calls'), int) and e['tool_calls'] < 0.2 * e['tool_budget']]
+    rate = (lambda n: round(n / hours, 2)) if hours else (lambda n: None)
+    summary = {'run_id': directory.name, 'status': state['status'], 'reason': state['reason'], 'counts': counts,
+               'time': {'active_seconds': round(state['active_seconds']), 'wait_seconds': round(state['wait_seconds']),
+                        'launches': state['launches']},
+               'done': done, 'blocked': blocks, 'failed_or_stranded': failures,
+               'checkpoint': state.get('checkpoint'), 'final_review': state.get('final_review'),
+               'signals': {'false_done': false_done, 'idle_stops': idle,
+                           'repeated': [e['attempt_id'] for e in attempts if e.get('repeated')],
+                           'blocked_per_active_hour': rate(sum(e.get('reason') == 'blocked' for e in attempts)),
+                           'done_per_active_hour': rate(sum(e.get('final_status') == 'done' for e in attempts))},
+               'evidence': str(directory / 'evidence')}
+    if state.get('steering'):
+        summary['steering'] = state['steering']
+    return json.dumps(summary, ensure_ascii=False, indent=1)
+
+
 def default_phase():
     phases = [path for path, branch in worktrees(Path.cwd()) if BRANCH.fullmatch(branch)]
     if len(phases) != 1:
@@ -764,7 +819,7 @@ def default_phase():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    for name in ('plan', 'adopt', 'approve', 'run', 'resume', 'status', 'pause', 'unpause', 'steer'):
+    for name in ('plan', 'adopt', 'approve', 'run', 'resume', 'status', 'report', 'pause', 'unpause', 'steer'):
         sub = commands.add_parser(name)
         sub.add_argument('--phase', type=Path, required=name in ('run', 'resume', 'plan', 'adopt'))
         if name in ('run', 'resume', 'plan'):
@@ -792,6 +847,8 @@ def main(argv=None):
             print(approve(phase, args.by))
         elif args.command == 'steer':
             print(steer(phase, args.task, args.note, args.by))
+        elif args.command == 'report':
+            print(report(phase))
         elif args.command in ('run', 'resume'):
             print(drive(phase, resume=args.command == 'resume', settings=args.settings)['status'])
         else:
