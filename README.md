@@ -66,6 +66,8 @@ While OpenAI outlined the macro principles of harness engineering, this toolkit 
    - Solves the common failure modes of long-running, unattended agent loops (premature halting, infinite loops, moving goalposts, or destructive mutations).
    - Rules in `docs/autonomous-mode.md` include: continuous execution, exploration budget (max 3 approaches), pre-registration of intent in the active plan before substantive code changes, phase handoff, and standardized turn heartbeats (`LOOP: attempt <k>/<N> | <state> | <metric>`).
    - Hard permission gates stay in `AGENTS.md` so they are always visible: no changes to the roadmap goal, phases or direction, no weakened acceptance criteria, no changes to core invariants, no deleted evidence, no exceeded iteration budget.
+   - Scope: unattended work **without** a loop ledger (`/goal`, batch runs). With a ledger, Loop Mode (item 12) replaces the exploration budget, pre-registration and heartbeat with ledger budgets, approval and `status`/`report`.
+   - **Plan, then trigger**: Claude Code's `/goal` evaluator is a small model that reads only the transcript; it never runs commands or reads this policy. So `python tools/goal.py [--turns N]` builds the condition from the active plan's ``Acceptance: `<command>` `` lines and `Attempt Budget: <N>`, adds `python tools/verify.py`, names the policy and heartbeat, and sets failure stops (approach budget, hard gate, turn limit). It refuses a plan with blockers, `awaiting user` status, no acceptance command, or a loop ledger.
 
 6. **Executable Architectural Boundary Checking (`check_architecture.py`)**:
    - Scans `src/core/` for I/O, OS, process, network, persistence or UI dependencies, and `src/ui/` for hardcoded screen positions.
@@ -179,6 +181,7 @@ my-project/
 │   ├── check_architecture.py  # AST / comment-aware checker for Core purity & UI boundaries
 │   ├── git_guard.py           # Git hook logic for the phase / runtime workflow
 │   ├── phase.py               # start [--loop] / status / finish a phase worktree (squash merge)
+│   ├── goal.py                # Builds the /goal condition from the active plan
 │   ├── check_loop_plan.py     # Loop ledger and approval validation
 │   ├── loop.py                # Loop driver: plan / adopt / approve / run / resume / status / report / pause / unpause / steer
 │   ├── loop_hosts.py          # Role resolution and fresh Claude / Codex worker launches
@@ -199,6 +202,7 @@ my-project/
 │   ├── test_doc_review.py     # Regression tests for the document reviewer (fake CLI)
 │   ├── test_agent_budget.py   # Regression tests for model routing and step budgets
 │   ├── test_codex_config.py   # Codex definition, allowlist and built-in model consistency
+│   ├── test_goal.py           # /goal condition and plan readiness checks
 │   ├── test_loop*.py, test_check_loop_plan.py # Loop driver, hosts, planning, safety and ledger tests (no model calls)
 │   └── verify.py              # Single pipeline command to run all validations
 ├── docs/
@@ -290,6 +294,10 @@ You can now immediately instruct Codex, Cursor, Claude, or Copilot:
   python tools/phase.py start subtitle-pipeline
   python tools/phase.py status
   python tools/phase.py finish "add subtitle pipeline"
+  ```
+- **Unattended `/goal` run** (paste the printed line into Claude Code):
+  ```bash
+  python tools/goal.py --turns 30
   ```
 - **Loop phase** (from the main worktree):
   ```bash

@@ -14,6 +14,7 @@ Owner of planning rules. `tools/check_docs.py` enforces the mechanical parts.
 - `active/` holds at most one plan (subdirectories included), for the roadmap's `Current Phase: <N>`. The roadmap's Phase <N> line links it.
 - It opens with `Status:`, `Next Step:`, `Blockers:`, `Roadmap: Phase <N>`.
 - Then tasks, acceptance criteria (commands and thresholds) and the attempt budget, detailed enough for unattended `/goal` runs.
+- For `/goal`, mark each command as an ``Acceptance: `<command>` `` line and set `Attempt Budget: <N>`; `tools/goal.py` reads them.
 - Long specs go in linked design docs; tasks and acceptance stay in the plan.
 - For a ledger accompanying the plan at `active/<plan-stem>/tasks.json`, see [Loop Mode](../loop-mode.md).
 
