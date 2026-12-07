@@ -18,13 +18,13 @@ class RequiredReadingTest(unittest.TestCase):
     PLAN = "# P\n\n## Current State\n\nStatus: x\n\n## Records\n\n### 2026-09-28 Log\n\n" + "- done\n" * 2000
 
     def test_active_plan_records_are_not_required_reading(self):
-        texts = {"AGENTS.md": "a" * 4000, "ARCHITECTURE.md": "b" * 5000, docs.ACTIVE_DIR + "p.md": self.PLAN}
-        self.assertEqual(docs.required_reading(texts), 9000 + self.PLAN.index("## Records"))
+        texts = {"AGENTS.md": "a" * 6000, "ARCHITECTURE.md": "b" * 6000, docs.ACTIVE_DIR + "p.md": self.PLAN}
+        self.assertEqual(docs.required_reading(texts), 12000 + self.PLAN.index("## Records"))
         self.assertLessEqual(docs.required_reading(texts), docs.REQUIRED_LIMIT)
 
     def test_active_plan_current_state_still_counts(self):
-        plan = self.PLAN.replace("Status: x", "Status: " + "x" * 2000)
-        texts = {"AGENTS.md": "a" * 4000, "ARCHITECTURE.md": "b" * 5000, docs.ACTIVE_DIR + "p.md": plan}
+        plan = self.PLAN.replace("Status: x", "Status: " + "x" * 4000)
+        texts = {"AGENTS.md": "a" * 6000, "ARCHITECTURE.md": "b" * 6000, docs.ACTIVE_DIR + "p.md": plan}
         self.assertGreater(docs.required_reading(texts), docs.REQUIRED_LIMIT)
 
     def test_plan_without_records_heading_counts_whole(self):
@@ -145,14 +145,16 @@ class WritingRulesTest(unittest.TestCase):
     def test_archive_is_exempt(self):
         self.assertEqual(docs.check_writing({"docs/archive/a.md": "Please note " + "x" * 300}), [])
 
-    def test_policy_state_limit_is_higher(self):
-        state = "- fact\n" * 340  # about 2,380 characters
-        doc = "# P\n\n## Current State\n\n" + state + "\n## Records\n"
+    def test_state_limit_depends_on_document_role(self):
         snapshot = type("S", (), {"texts": {}, "exists": lambda self, name: True})()
-        for name, ok in ((docs.POLICIES[0], True), ("docs/other.md", False)):
-            snapshot.texts = {name: doc}
+        cases = [(docs.POLICIES[0], 7500, True), (docs.POLICIES[0], 8500, False),
+                 (docs.ACTIVE_DIR + "p.md", 2500, True), (docs.ACTIVE_DIR + "p.md", 3500, False),
+                 ("docs/other.md", 1900, True), ("docs/other.md", 2500, False)]
+        for name, size, ok in cases:
+            state = ("- fact\n" * (size // 7 + 1))[:size].rstrip()
+            snapshot.texts = {name: "# P\n\n## Current State\n\n" + state + "\n\n## Records\n"}
             errors = [e for e in docs.check_snapshot(snapshot) if e.startswith(name + ": current state")]
-            self.assertEqual(not errors, ok, name)
+            self.assertEqual(not errors, ok, (name, size))
 
 class RoutingRulesTest(unittest.TestCase):
     AGENTS = "".join(f"[p]({p})\n" for p in docs.POLICIES)

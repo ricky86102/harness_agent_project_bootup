@@ -2,27 +2,36 @@
 
 ## Current State
 
-Applies to unattended work without a loop ledger: `/goal`, batch runs and multi-step goals without continuous human approval.
-
+Applies to unattended work without a loop ledger: a `/goal` run or another multi-step goal without continuous human approval.
 Read the [Planning Policy](exec-plans/README.md) too. Hard permission gates in [AGENTS](../AGENTS.md) always apply.
 
-### Starting a `/goal`
+### Before a `/goal` run
 
-- Plan first, with the user (skill `goal-plan`): the active plan has `Acceptance:` commands, an optional `Attempt Budget:`, `Blockers: none`.
-- Generate the condition with `python tools/goal.py [--turns N]`; paste its line unchanged. It refuses an unready plan.
-- The `/goal` evaluator reads only the transcript, so show each acceptance command's output; it is not acceptance.
-- Use auto mode for permissions. Afterwards the session model reruns `python tools/verify.py` and reads the diff.
+1. Plan with the user; the `goal-plan` skill walks these steps. Phase work runs in its phase worktree.
+2. The active plan names each `Acceptance:` command, an optional `Attempt Budget:` and `Blockers: none`. Commit it.
+3. Run `python tools/goal.py [--turns N]` in the phase worktree. It refuses an unready plan; fix the plan with the user.
+4. The user pastes the printed line unchanged into a Claude Code session opened in that worktree, in auto mode.
 
-### Rules
+The `/goal` evaluator reads only the transcript and never runs commands, so show each acceptance command's output. Its verdict is not acceptance.
 
-1. **Continuous Execution**: Do not halt for routine "what next" questions; keep executing toward the objective.
-2. **Exploration Budget**: At most 3 distinct approaches or iterations unless the plan sets another budget. Stop and report if all fail.
-3. **Pre-Registration**: Record each approach and its acceptance criteria in the active plan before substantive code changes.
-4. **Phase Handoff**: After acceptance, do the Planning Policy handoff and `python tools/phase.py finish`; `start` the next phase if approved.
-5. **Turn Heartbeat**: End every turn with `LOOP: attempt <k>/<N> | <current_state> | <verification_metric_or_blocker>`.
+### Rules during the run
 
-With an `active/<plan-stem>/tasks.json` ledger, [Loop Mode](loop-mode.md) applies instead; plan it with skill `loop-plan`.
-Its ledger budgets replace rule 2, its approval replaces rule 3, and `status` and `report` replace rule 5; rules 1 and 4 still apply.
+1. **Continuous Execution**: Do not stop for routine "what next" questions. Stop only for a hard gate, a blocker that needs the user, or a spent budget.
+2. **Exploration Budget**: An attempt is one distinct approach. Use at most the plan's `Attempt Budget:` attempts, default 3. When all fail, stop and report.
+3. **Pre-Registration**: Before substantive code changes, add the approach and how it will be checked to the active plan's Records.
+4. **Turn Heartbeat**: End every turn with `LOOP: attempt <k>/<N> | <current_state> | <verification_metric_or_blocker>`; `N` is the attempt budget.
+5. **Stopping Short**: On a gate, blocker or spent budget, write the state into the plan's `Status:`, `Next Step:` and `Blockers:` and commit. `goal.py` then refuses a rerun until the user settles it.
+
+### After the run
+
+- The session model reruns phase acceptance and `python tools/verify.py` and reads the diff; that is acceptance.
+- Then do the Planning Policy handoff and `python tools/phase.py finish`. Start the next phase only on the user's approval.
+
+### Other modes
+
+- A runtime batch follows rules 1, 2 and 4 only. It records in `runs/<id>/` per [Work Modes](work-modes.md) and never changes the plan.
+- With an `active/<plan-stem>/tasks.json` ledger, [Loop Mode](loop-mode.md) applies instead; plan it with skill `loop-plan`.
+- In a loop, ledger budgets replace rule 2, approval replaces rule 3, `status` and `report` replace rules 4 and 5. Rule 1 and the handoff still apply.
 
 ## Records
 

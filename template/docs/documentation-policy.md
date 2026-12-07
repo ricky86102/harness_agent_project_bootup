@@ -8,7 +8,7 @@ Owner of documentation rules. `tools/check_docs.py` enforces them.
 
 - In `docs/` (excluding `archive/`), each Markdown file has exactly one `# Title`, then `## Current State` and `## Records`. Use level 3+ headings inside sections.
 - Current State: current facts only, rewritten in place. No dates, hashes or test counts.
-- Current State limit: 3,000 characters for owning policies, 2,000 for every other document.
+- Current State limit: 8,000 characters for owning policies, 3,000 for the active plan, 2,000 for every other document.
 - Records: `### YYYY-MM-DD Title`, newest first, at most 5 entries. `--fix` rotates older entries to `docs/archive/` and rewrites links.
 
 ### Writing Rules
@@ -25,8 +25,8 @@ Apply to `AGENTS.md`, `ARCHITECTURE.md` and `docs/` (not `archive/`). Checker-en
 
 ### Budgets
 
-- `AGENTS.md` <= 4,000 characters; `ARCHITECTURE.md` <= 6,000 characters.
-- Required reading <= 10,000 characters: AGENTS, ARCHITECTURE and the active plan's title and Current State.
+- `AGENTS.md` <= 6,000 characters; `ARCHITECTURE.md` <= 6,000 characters.
+- Required reading <= 16,000 characters: AGENTS, ARCHITECTURE and the active plan's title and Current State.
 - `AGENTS.md` is a map: always-on rules plus reading triggers. Detailed rules belong to the policy that owns them, not to AGENTS.
 
 ### Commands

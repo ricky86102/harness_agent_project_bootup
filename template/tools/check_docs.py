@@ -14,11 +14,12 @@ import tempfile
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
-LIMITS = {'AGENTS.md': 4000, 'ARCHITECTURE.md': 6000}
-STATE_LIMIT = 2000          # roadmap, active plan, index and other docs
-POLICY_STATE_LIMIT = 3000   # owning policies: read only when their trigger fires
+LIMITS = {'AGENTS.md': 6000, 'ARCHITECTURE.md': 6000}
+STATE_LIMIT = 2000          # roadmap, index and other docs
+PLAN_STATE_LIMIT = 3000     # active plan: tasks, acceptance commands and budget
+POLICY_STATE_LIMIT = 8000   # owning policies: runaway guard only; read when their trigger fires
 MAX_LOG = 5
-REQUIRED_LIMIT = 10000     # AGENTS + ARCHITECTURE + active plans' title and Current State
+REQUIRED_LIMIT = 16000     # AGENTS + ARCHITECTURE + active plans' title and Current State
 LINE_LIMIT = 200            # one fact per line; fenced code blocks are exempt
 DUPLICATE_MIN = 80          # normalized lines this long may appear in one document only
 FILLER = ('please note', 'note that', 'it is important', 'it should be noted', 'in order to',
@@ -141,6 +142,9 @@ def required_reading(texts):
             total += records[0] if records else len(text)
     return total
 
+def state_limit(name):
+    return POLICY_STATE_LIMIT if name in POLICIES else PLAN_STATE_LIMIT if name.startswith(ACTIVE_DIR) else STATE_LIMIT
+
 def check_snapshot(snapshot, allow_rotation=False):
     errors, texts = [], snapshot.texts
     for name, limit in LIMITS.items():
@@ -167,7 +171,7 @@ def check_snapshot(snapshot, allow_rotation=False):
         except ValueError as error:
             errors.append(str(error))
             continue
-        limit = POLICY_STATE_LIMIT if name in POLICIES else STATE_LIMIT
+        limit = state_limit(name)
         if not state or len(state) > limit:
             errors.append(f'{name}: current state must be 1..{limit} characters (got {len(state)}); rewrite in place.')
         if re.search(r'\b[0-9a-fA-F]{64}\b|\b20\d{2}-\d{2}-\d{2}\b|\b\d[\d,]*\s+(?:assertions|suites|tests)\b', state):
