@@ -26,5 +26,6 @@ Owner of Claude role mapping and hook enforcement. Follow [Model Routing](../mod
 - `tools/agent_guard.py` checks shell commands for Git workflow bypasses; Git hooks also enforce commits and pushes.
 - Loop workers require Claude Code 2.1.314+ and a working OS sandbox. Each launch loads its protected paths and records hook denials.
 - `.claude/skills/doc-review/` supplies the staged-document review skill.
+- `.claude/skills/goal-plan/` and `loop-plan/` plan unattended runs with the user before `/goal` or a loop starts.
 
 ## Records

@@ -31,5 +31,6 @@ Owner of Codex role mapping and enforcement. Apply [Model Routing](../model-rout
 ### Skills
 
 - `.agents/skills/doc-review/` exposes the staged-document reviewer through Codex skill discovery.
+- `.agents/skills/goal-plan/` and `loop-plan/` plan unattended runs with the user before they start.
 
 ## Records

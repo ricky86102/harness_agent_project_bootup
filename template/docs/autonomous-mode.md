@@ -8,7 +8,7 @@ Read the [Planning Policy](exec-plans/README.md) too. Hard permission gates in [
 
 ### Starting a `/goal`
 
-- Plan first, with the user: the active plan has `Acceptance:` commands, an optional `Attempt Budget:`, `Blockers: none`.
+- Plan first, with the user (skill `goal-plan`): the active plan has `Acceptance:` commands, an optional `Attempt Budget:`, `Blockers: none`.
 - Generate the condition with `python tools/goal.py [--turns N]`; paste its line unchanged. It refuses an unready plan.
 - The `/goal` evaluator reads only the transcript, so show each acceptance command's output; it is not acceptance.
 - Use auto mode for permissions. Afterwards the session model reruns `python tools/verify.py` and reads the diff.
@@ -21,7 +21,7 @@ Read the [Planning Policy](exec-plans/README.md) too. Hard permission gates in [
 4. **Phase Handoff**: After acceptance, do the Planning Policy handoff and `python tools/phase.py finish`; `start` the next phase if approved.
 5. **Turn Heartbeat**: End every turn with `LOOP: attempt <k>/<N> | <current_state> | <verification_metric_or_blocker>`.
 
-With an `active/<plan-stem>/tasks.json` ledger, [Loop Mode](loop-mode.md) applies instead.
+With an `active/<plan-stem>/tasks.json` ledger, [Loop Mode](loop-mode.md) applies instead; plan it with skill `loop-plan`.
 Its ledger budgets replace rule 2, its approval replaces rule 3, and `status` and `report` replace rule 5; rules 1 and 4 still apply.
 
 ## Records
