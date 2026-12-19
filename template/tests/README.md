@@ -9,4 +9,6 @@ Tests are partitioned strictly by responsibility to avoid redundant coverage:
 5. **Model Routing (`tools/test_agent_budget.py`, `tools/test_codex_config.py`)**: Claude dispatch and budget hooks; Codex definition/allowlist consistency and built-in model mappings.
 6. **Unit & Integration Tests**: Verify `src/core/` algorithms, state transitions, and edge cases.
 
+Register the product suite in `PRODUCT_CHECKS` in `tools/verify.py`; until then it reports product tests as not configured.
+
 Run all checks via `python tools/verify.py` with Python 3.11+ (`tomllib` validates Codex definitions without external dependencies).

@@ -15,16 +15,17 @@ class DocsRegressionTest(unittest.TestCase):
         self.assertEqual(len(entries), 1)
 
 class RequiredReadingTest(unittest.TestCase):
+    FULL = {name: "a" * limit for name, limit in docs.LIMITS.items()}
     PLAN = "# P\n\n## Current State\n\nStatus: x\n\n## Records\n\n### 2026-09-28 Log\n\n" + "- done\n" * 2000
 
     def test_active_plan_records_are_not_required_reading(self):
-        texts = {"AGENTS.md": "a" * 6000, "ARCHITECTURE.md": "b" * 6000, docs.ACTIVE_DIR + "p.md": self.PLAN}
-        self.assertEqual(docs.required_reading(texts), 12000 + self.PLAN.index("## Records"))
+        texts = {**self.FULL, docs.ACTIVE_DIR + "p.md": self.PLAN}
+        self.assertEqual(docs.required_reading(texts), sum(docs.LIMITS.values()) + self.PLAN.index("## Records"))
         self.assertLessEqual(docs.required_reading(texts), docs.REQUIRED_LIMIT)
 
     def test_active_plan_current_state_still_counts(self):
         plan = self.PLAN.replace("Status: x", "Status: " + "x" * 4000)
-        texts = {"AGENTS.md": "a" * 6000, "ARCHITECTURE.md": "b" * 6000, docs.ACTIVE_DIR + "p.md": plan}
+        texts = {**self.FULL, docs.ACTIVE_DIR + "p.md": plan}
         self.assertGreater(docs.required_reading(texts), docs.REQUIRED_LIMIT)
 
     def test_plan_without_records_heading_counts_whole(self):
@@ -51,7 +52,7 @@ class PlanningRulesTest(unittest.TestCase):
         self.assertEqual(docs.check_planning(self.texts()), [])
 
     def test_no_active_plan_is_allowed(self):
-        self.assertEqual(docs.check_planning({docs.ROADMAP: "# R\n\n## Current State\n\n- Phase 1\n\n## Records\n"}), [])
+        self.assertEqual(docs.check_planning({docs.ROADMAP: "# R\n\n## Current State\n\nCurrent Phase: 1\n\n- Phase 1\n\n## Records\n"}), [])
 
     def test_missing_roadmap(self):
         errors = docs.check_planning({docs.ACTIVE_DIR + "p2.md": self.PLAN})
@@ -113,6 +114,19 @@ class PlanningRulesTest(unittest.TestCase):
         roadmap = self.ROADMAP.replace("Current Phase: 2\n\n", "")
         errors = docs.check_planning(self.texts(**{docs.ROADMAP: roadmap}))
         self.assertTrue(any('Current Phase: <N>' in e for e in errors))
+
+    def test_phase_marker_is_checked_without_an_active_plan(self):
+        marker = "Current Phase: 2\n"
+        self.assertEqual(docs.check_planning({docs.ROADMAP: self.ROADMAP}), [])
+        for text in ("", "Current Phase: upcoming\n", marker * 2):
+            with self.subTest(marker=text):
+                errors = docs.check_planning({docs.ROADMAP: self.ROADMAP.replace(marker, text)})
+                self.assertTrue(any('Current Phase: <N>' in e for e in errors))
+        fenced = "```text\n" + marker + "```\n"
+        self.assertEqual(docs.current_phase(self.ROADMAP.replace(marker, marker + fenced)), 2)
+        self.assertIsNone(docs.current_phase(self.ROADMAP.replace(marker, fenced)))
+        in_records = self.ROADMAP.replace(marker, "") + "\n### 2026-01-01 Old\n\nCurrent Phase: 2\n"
+        self.assertIsNone(docs.current_phase(in_records))
 
     def test_malformed_roadmap_fails_closed(self):
         roadmap = self.ROADMAP + "loose text without a record heading\n"

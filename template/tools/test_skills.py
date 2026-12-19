@@ -1,4 +1,4 @@
-"""Planning skills exist for both hosts, route to their owning policies and never copy policy rules."""
+"""Skills exist for both hosts; planning skills route to their owning policies and never copy policy rules."""
 import re
 import unittest
 from pathlib import Path
@@ -36,6 +36,26 @@ class PlanningSkillTest(unittest.TestCase):
                     self.assertIn('python ' + tool, text)
                     for script in re.findall(r'python (tools/\w+\.py)', text):
                         self.assertTrue((ROOT / script).exists(), script)
+
+    def test_doc_review_leaves_outcomes_to_the_policy(self):
+        for host in HOSTS:
+            with self.subTest(host=host):
+                text = skill(host, 'doc-review')
+                self.assertIn('python tools/doc_review.py', text)
+                self.assertIn('../../../docs/documentation-policy.md', text)
+                self.assertNotRegex(text, r'rerun until')
+        policy = docs.current_state('docs/documentation-policy.md',
+                                    (ROOT / 'docs/documentation-policy.md').read_text(encoding='utf-8'))
+        source = (ROOT / 'tools/doc_review.py').read_text(encoding='utf-8')
+        for outcome in ('pass', 'already approved', 'no document changes', 'reviewer unavailable'):
+            self.assertIn(f'`{outcome}`', policy)
+            self.assertIn(outcome, source)
+
+    def test_handoff_is_the_same_for_both_hosts_and_grants_nothing(self):
+        texts = [skill(host, 'handoff') for host in HOSTS]
+        self.assertEqual(texts[0], texts[1])
+        for part in ('name: handoff', 'git status --short --branch', 'grants no approval', 'Pick Up'):
+            self.assertIn(part, texts[0])
 
     def test_user_owns_plan_and_start(self):
         for host in HOSTS:

@@ -81,7 +81,10 @@ def resolve_role(host, role, root=ROOT):
                              'For a partial result, wait can only name a registered command. Otherwise use null. '
                              'Put your current read of the problem in hypothesis. List each approach this attempt '
                              'disproved in ruled_out, one line each with its evidence. Never retry an approach the '
-                             'slice lists as ruled out without new evidence. Never commit or delegate.')
+                             'slice lists as ruled out without new evidence. Never commit or delegate. '
+                             'If a limit or check cannot be met without dropping required content or weakening it, '
+                             'do not work around it: return blocked with gate weaken_acceptance, the limit, the '
+                             'measured value and the remedies tried in evidence, and the decision needed in question.')
         return Role(meta['model'], effort, instructions, budget, read_only, tools, turns)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         raise HostUnavailable(f'host unavailable: {host}/{role}: {error}') from error

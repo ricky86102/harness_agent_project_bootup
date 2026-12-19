@@ -4,7 +4,7 @@ Hooks live in the main worktree (core.hooksPath is absolute, set by tools/runs.p
 also run in phase worktrees and in the runs worktree.
 
 Main branch (git config harness.mainBranch):
-  - pre-commit: only a phase squash merge in progress (or the first commit); then docs and architecture checks;
+  - pre-commit: only a phase squash merge in progress (or the commit that adds the harness); then docs and architecture checks;
   - commit-msg: "phase(<N>): <summary>", concise;
   - pre-merge-commit: refuse merge commits (squash only).
 Runs branch (git config harness.runsBranch, default runs): runtime records, free-form commits.
@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PROTECTED = ('main', 'master')
 DEFAULT_RUNS_BRANCH = 'runs'
 RUNS_DIR = 'runs'
+HARNESS_FILE = 'tools/git_guard.py'
 ZERO = '0' * 40
 PHASE_SUBJECT = re.compile(r'^phase\((\d+)\): \S.{0,59}$')
 TRAILER = re.compile(r'^[A-Za-z][A-Za-z0-9-]*: \S')
@@ -103,6 +104,10 @@ def review_docs():
         return fail(['document review failed'], 'Fix the reported issues in place, stage them, and commit again.')
     return 0
 
+def adds_harness(staged):
+    """The one direct commit a repository with history needs: phases can start only once the harness is on main."""
+    return HARNESS_FILE in staged and git('cat-file', '-e', f'HEAD:{HARNESS_FILE}', check=False) is None
+
 def pre_commit():
     branch = current_branch()
     if branch == runs_branch():
@@ -115,9 +120,11 @@ def pre_commit():
     if branch not in protected_branches():
         return run_checks(phase=True) or review_docs()
     if not head_exists():
-        return run_checks()  # the first commit is the generated scaffold; its documents ship pre-reviewed
+        return run_checks()  # the generated scaffold; its documents ship pre-reviewed
     if git_state('MERGE_HEAD'):
         return fail([f'merge commit on {branch}'], 'Main accepts only squash merges: python tools/phase.py finish "<summary>"')
+    if adds_harness(staged):
+        return run_checks()
     if not git_state('SQUASH_MSG'):
         return fail([f'direct commit on {branch}'],
                     'Main receives only phase squash commits. Phase work: python tools/phase.py start <slug>. '

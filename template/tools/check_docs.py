@@ -14,12 +14,12 @@ import tempfile
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
-LIMITS = {'AGENTS.md': 6000, 'ARCHITECTURE.md': 6000}
+LIMITS = {'AGENTS.md': 7000, 'ARCHITECTURE.md': 6000}
 STATE_LIMIT = 2000          # roadmap, index and other docs
 PLAN_STATE_LIMIT = 3000     # active plan: tasks, acceptance commands and budget
 POLICY_STATE_LIMIT = 8000   # owning policies: runaway guard only; read when their trigger fires
 MAX_LOG = 5
-REQUIRED_LIMIT = 16000     # AGENTS + ARCHITECTURE + active plans' title and Current State
+REQUIRED_LIMIT = 17000     # AGENTS + ARCHITECTURE + active plans' title and Current State
 LINE_LIMIT = 200            # one fact per line; fenced code blocks are exempt
 DUPLICATE_MIN = 80          # normalized lines this long may appear in one document only
 FILLER = ('please note', 'note that', 'it is important', 'it should be noted', 'in order to',
@@ -247,6 +247,13 @@ def current_state(name, text):
 def links_in(source, text):
     return {link_destination(source, target) for target in re.findall(r'\]\(([^)]+)\)', text)}
 
+def current_phase(text):
+    """Phase number from the single "Current Phase: <N>" line of the roadmap's Current State; None unless exactly one."""
+    lines = (line for _, line in prose_lines(current_state(ROADMAP, text)))
+    found = [line.removeprefix('Current Phase:') for line in lines if line.startswith('Current Phase:')]
+    match = re.fullmatch(r'\s*(\d+)\.?\s*', found[0]) if len(found) == 1 else None
+    return int(match[1]) if match else None
+
 def check_planning(texts):
     """Roadmap is the single project plan; at most one active plan, tied to the roadmap Current Phase."""
     if ROADMAP not in texts:
@@ -255,7 +262,9 @@ def check_planning(texts):
     if len(plans) > 1:
         errors.append(f'{ACTIVE_DIR}: at most one active plan allowed (found {len(plans)}: {", ".join(plans)}).')
     linked = links_in(ROADMAP, roadmap)
-    current = re.search(r'^Current Phase:\s*(\w+)\.?\s*$', roadmap, re.M)
+    current = current_phase(texts[ROADMAP])
+    if current is None:
+        errors.append(f'{ROADMAP}: Current State must declare exactly one "Current Phase: <N>" line with a number.')
     for plan in plans:
         opening = '\n'.join(current_state(plan, texts[plan]).splitlines()[:8])
         match = re.search(r'^Roadmap:\s*Phase\s+(\w+)\.?\s*$', opening, re.M)
@@ -264,10 +273,8 @@ def check_planning(texts):
         if not match:
             errors.append(f'{plan}: opening line must read "Roadmap: Phase <N>".')
             continue
-        if not current:
-            errors.append(f'{ROADMAP}: Current State must declare "Current Phase: <N>".')
-        elif current[1] != match[1]:
-            errors.append(f'{plan}: Phase {match[1]} is not the roadmap Current Phase {current[1]}.')
+        if current is not None and str(current) != match[1]:
+            errors.append(f'{plan}: Phase {match[1]} is not the roadmap Current Phase {current}.')
         phase_lines = [line for line in roadmap.splitlines() if re.search(rf'\bPhase {re.escape(match[1])}\b', line)]
         if not phase_lines:
             errors.append(f'{plan}: Phase {match[1]} is not listed in {ROADMAP} Current State.')

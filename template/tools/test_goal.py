@@ -39,6 +39,14 @@ class GoalTest(unittest.TestCase):
             with self.subTest(error=error), self.assertRaisesRegex(goal.GoalError, error):
                 goal.build(texts(state))
 
+    def test_acceptance_lines_are_never_guessed_or_skipped(self):
+        self.assertEqual(goal.acceptance_commands('- Acceptance: `a b` exits 0\n- Acceptance: the user approves\n'
+                                                  '```text\nAcceptance: `example`\n```\n'), ['a b'])
+        for line in ('Acceptance: `python check.py` returns `OK`', 'Acceptance: `python check.py', 'Acceptance: ` `',
+                     'Acceptance: do not run `python obsolete.py`'):
+            with self.subTest(line=line), self.assertRaisesRegex(goal.GoalError, 'exactly one command'):
+                goal.acceptance_commands(line)
+
     def test_records_cannot_supply_acceptance(self):
         state = STATE.replace('- Acceptance: `python -m unittest tests.test_cut` exits 0\n', '')
         with self.assertRaisesRegex(goal.GoalError, 'Acceptance'):

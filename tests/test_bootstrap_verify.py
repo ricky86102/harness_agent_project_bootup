@@ -15,7 +15,9 @@ class BootstrapVerifyTest(unittest.TestCase):
             result = subprocess.run([sys.executable, str(BOOTSTRAP)], cwd=tmp,
                                     capture_output=True, text=True, encoding='utf-8', errors='replace')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn('[SUCCESS] All checks passed!', result.stdout)
+            self.assertIn('[SUCCESS] Harness checks passed.', result.stdout)
+            self.assertIn('Product tests: not configured', result.stdout)
+            self.assertNotIn('Product tests passed', result.stdout)
 
 
 if __name__ == '__main__':

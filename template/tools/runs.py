@@ -92,11 +92,16 @@ def ensure_ignored(main):
 
 def setup(cwd):
     main = main_worktree(cwd)
-    git('config', '--local', 'core.hooksPath', (main / '.githooks').as_posix(), cwd=main)
-    print(f'hooks: {main / ".githooks"}')
+    # Refuse before the first change, so a failed setup leaves the repository as it was.
     main_branch = guard.config('harness.mainBranch', main) or guard.current_branch(main)
     if not main_branch:
         raise RunsError('main worktree is detached; check out the main branch first.')
+    target = main / guard.RUNS_DIR
+    current = runs_worktree(main)
+    if current is None and target.exists() and (not target.is_dir() or any(target.iterdir())):
+        raise RunsError(f'{target} exists and is not an empty directory; move it away, then rerun setup.')
+    git('config', '--local', 'core.hooksPath', (main / '.githooks').as_posix(), cwd=main)
+    print(f'hooks: {main / ".githooks"}')
     git('config', '--local', 'harness.mainBranch', main_branch, cwd=main)
     branch = guard.runs_branch(main)
     remote = 'origin' if 'origin' in (try_git('remote', cwd=main) or '').split() else ''
@@ -111,11 +116,7 @@ def setup(cwd):
             print(f'runs branch: created orphan {branch}')
     if ensure_ignored(main):
         print(f'.gitignore: added /{guard.RUNS_DIR}/ (commit it in a phase)')
-    target = main / guard.RUNS_DIR
-    current = runs_worktree(main)
     if current is None:
-        if target.exists() and any(target.iterdir()):
-            raise RunsError(f'{target} exists and is not empty; move it away, then rerun setup.')
         git('worktree', 'add', str(target), branch, cwd=main)
         print(f'runs worktree: {target}')
     elif current.resolve() != target.resolve():
@@ -152,9 +153,9 @@ def record(run_id, summary, cwd):
     path.write_text(json.dumps(stamp(existing, run_id, summary, pipeline, dirty, now), indent=2,
                                ensure_ascii=False) + '\n', encoding='utf-8', newline='\n')
     git('add', '--', run_id, cwd=runs)
-    git('commit', '-m', f'run({run_id}): {summary}', cwd=runs)
+    git('commit', '-m', f'run({run_id}): {summary}', '--', run_id, cwd=runs)  # leave other staged runs alone
     print(f'recorded {run_id} on {guard.runs_branch(main)} (pipeline {pipeline[:10] or "none"}'
-          f'{", dirty" if dirty else ""}); push with: git push')
+          f'{", dirty" if dirty else ""}); not pushed')
     if dirty:
         print('warning: the main worktree has uncommitted changes, so the pipeline commit is not exact.')
 

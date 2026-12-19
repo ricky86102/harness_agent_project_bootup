@@ -27,6 +27,24 @@ def field(state, name):
     return match[1] if match else None
 
 
+def acceptance_commands(state):
+    """Commands the plan marks as `Acceptance: `<command>`` lines outside code fences, one per line, in order.
+
+    A line without backticks is a manual criterion. Anything else is ambiguous and refused, never guessed or skipped.
+    """
+    commands = []
+    for _, line in docs.prose_lines(state):
+        match = re.match(r'\s*(?:[-*]\s*)?Acceptance:(.*)$', line, re.I)
+        if not match or '`' not in match[1]:
+            continue
+        command = re.fullmatch(r'\s*`\s*([^`\s][^`]*)`[^`]*', match[1])
+        if not command:
+            raise GoalError('put exactly one command in backticks, directly after "Acceptance:", on each such line; '
+                            f'found {line.strip()!r}')
+        commands.append(command[1].strip())
+    return commands
+
+
 def build(texts, has_ledger=False, turns=DEFAULT_TURNS):
     """Return the /goal line, or raise GoalError when the plan is not ready for an unattended run."""
     errors = docs.check_planning(texts)
@@ -44,8 +62,7 @@ def build(texts, has_ledger=False, turns=DEFAULT_TURNS):
         raise GoalError(f'plan status is {status!r}; resolve it with the user first')
     if blockers is None or blockers.strip(' .').lower() not in NO_BLOCKERS:
         raise GoalError(f'plan blockers must be none, found {blockers!r}')
-    commands = [cmd for line in re.findall(r'^\s*(?:[-*]\s*)?Acceptance:(.*)$', state, re.M | re.I)
-                for cmd in re.findall(r'`([^`]+)`', line)]
+    commands = acceptance_commands(state)
     if not commands:
         raise GoalError(f'{plan}: add at least one "Acceptance: `<command>`" line to Current State')
     if VERIFY not in commands:

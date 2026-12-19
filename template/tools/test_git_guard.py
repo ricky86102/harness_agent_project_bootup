@@ -1,10 +1,14 @@
 """Workflow guard regression tests: main-branch rules, agent command guard, phase parsing, runs branch."""
+import contextlib
+import io
 import json
+import os
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 import agent_guard
 import git_guard as guard
 import phase
@@ -74,7 +78,7 @@ class AgentGuardTest(unittest.TestCase):
 
 class PhaseParsingTest(unittest.TestCase):
     def test_current_phase(self):
-        self.assertEqual(phase.current_phase('# R\n\n## Current State\n\nCurrent Phase: 4\n'), 4)
+        self.assertEqual(phase.current_phase('# R\n\n## Current State\n\nCurrent Phase: 4\n\n## Records\n'), 4)
         with self.assertRaises(phase.PhaseError):
             phase.current_phase('no marker')
 
@@ -138,6 +142,52 @@ class RunsIntegrationTest(unittest.TestCase):
         self.assertEqual(self.git('log', '--format=%s', 'main', '--'), 'phase(1): scaffold')
         self.assertEqual(self.git('status', '--porcelain'), '')
         self.assertIsNone(guard.git('merge-base', 'main', 'runs', cwd=self.main, check=False))
+
+    def test_scaffold_can_be_added_to_existing_history_once(self):
+        def staged(name, text):
+            path = self.main / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding='utf-8')
+            self.git('add', name)
+            cwd = os.getcwd()
+            os.chdir(self.main)
+            try:
+                with contextlib.redirect_stderr(io.StringIO()), patch.object(guard, 'run_checks', lambda **_: 0):
+                    return guard.pre_commit()
+            finally:
+                os.chdir(cwd)
+        self.git('config', 'harness.mainBranch', 'main')
+        self.git('commit', '-qm', 'old history', '--allow-empty')
+        self.assertEqual(staged('app.py', 'x = 1'), 1)
+        merge_head = self.main / '.git' / 'MERGE_HEAD'
+        merge_head.write_text(self.git('rev-parse', 'HEAD'), encoding='utf-8')
+        self.assertEqual(staged(guard.HARNESS_FILE, '# guard'), 1)
+        merge_head.unlink()
+        self.assertEqual(staged(guard.HARNESS_FILE, '# guard'), 0)
+        self.git('commit', '-qm', 'phase(1): add the harness')
+        self.assertEqual(staged('app.py', 'x = 2'), 1)
+
+    def test_record_leaves_other_staged_runs_alone(self):
+        runs.setup(self.main)
+        worktree = self.main / 'runs'
+        for name in ('ep1', 'ep2'):
+            (worktree / name).mkdir()
+            (worktree / name / 'notes.txt').write_text(name, encoding='utf-8')
+        self.git('add', 'ep2', cwd=worktree)
+        runs.record('ep1', 'accept episode one', self.main)
+        self.assertEqual(self.git('show', '--name-only', '--format=', 'runs', '--').splitlines(),
+                         ['ep1/notes.txt', 'ep1/run.json'])
+        self.assertEqual(self.git('diff', '--cached', '--name-only', cwd=worktree), 'ep2/notes.txt')
+
+    def test_setup_refuses_an_occupied_folder_before_changing_anything(self):
+        (self.main / 'runs').mkdir()
+        (self.main / 'runs' / 'mine.txt').write_text('keep', encoding='utf-8')
+        before = (self.main / '.git' / 'config').read_bytes()
+        with self.assertRaisesRegex(runs.RunsError, 'not an empty directory'):
+            runs.setup(self.main)
+        self.assertEqual((self.main / '.git' / 'config').read_bytes(), before)
+        self.assertEqual(self.git('for-each-ref'), '')
+        self.assertFalse((self.main / '.gitignore').exists())
 
 if __name__ == '__main__':
     unittest.main()

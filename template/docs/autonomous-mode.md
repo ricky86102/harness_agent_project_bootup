@@ -21,6 +21,8 @@ The `/goal` evaluator reads only the transcript and never runs commands, so show
 3. **Pre-Registration**: Before substantive code changes, add the approach and how it will be checked to the active plan's Records.
 4. **Turn Heartbeat**: End every turn with `LOOP: attempt <k>/<N> | <current_state> | <verification_metric_or_blocker>`; `N` is the attempt budget.
 5. **Stopping Short**: On a gate, blocker or spent budget, write the state into the plan's `Status:`, `Next Step:` and `Blockers:` and commit. `goal.py` then refuses a rerun until the user settles it.
+6. **Safe Work First**: Before stopping for an answer, finish the work that does not depend on it.
+7. **Decision Request**: Ask one decision at a time: why it is needed now, the evidence, the options with their cost, and your recommendation.
 
 ### After the run
 
@@ -29,9 +31,9 @@ The `/goal` evaluator reads only the transcript and never runs commands, so show
 
 ### Other modes
 
-- A runtime batch follows rules 1, 2 and 4 only. It records in `runs/<id>/` per [Work Modes](work-modes.md) and never changes the plan.
+- A runtime batch follows rules 1, 2, 4, 6 and 7 only. It records in `runs/<id>/` per [Work Modes](work-modes.md) and never changes the plan.
 - With an `active/<plan-stem>/tasks.json` ledger, [Loop Mode](loop-mode.md) applies instead; plan it with skill `loop-plan`.
-- In a loop, ledger budgets replace rule 2, approval replaces rule 3, `status` and `report` replace rules 4 and 5. Rule 1 and the handoff still apply.
+- In a loop, ledger budgets replace rule 2, approval replaces rule 3, `status` and `report` replace rules 4 and 5. Rules 1, 6, 7 and the handoff still apply.
 
 ## Records
 

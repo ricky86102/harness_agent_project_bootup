@@ -2,7 +2,8 @@
 
   python tools/phase.py start <slug> [--loop]  create a phase worktree, optionally with an empty task ledger
   python tools/phase.py status              show the phase branch and worktree
-  python tools/phase.py finish "<summary>"  verify, squash-merge as "phase(<N>): <summary>", remove worktree and branch
+  python tools/phase.py finish "<summary>"  verify, run the plan's acceptance commands, squash-merge as
+                                           "phase(<N>): <summary>", remove worktree and branch
 """
 import argparse
 import glob
@@ -18,8 +19,10 @@ import check_docs as docs
 from check_loop_plan import DEFAULT_BUDGET
 from doc_review import session_engine
 import git_guard as guard
+from goal import GoalError, acceptance_commands
 
 ROADMAP = 'docs/exec-plans/roadmap.md'
+COMPLETED_DIR = 'docs/exec-plans/completed/'
 PREFIX = 'phase/'
 SLUG = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')
 BRANCH = re.compile(r'^phase/(\d+)-[a-z0-9-]+$')
@@ -51,10 +54,10 @@ def main_worktree(cwd):
     return path, branch
 
 def current_phase(text):
-    match = re.search(r'^Current Phase:\s*(\d+)\.?\s*$', text, re.M)
-    if not match:
-        raise PhaseError(f'{ROADMAP} must declare "Current Phase: <N>".')
-    return int(match[1])
+    number = docs.current_phase(text.lstrip('\ufeff').replace('\r\n', '\n') + '\n')
+    if number is None:
+        raise PhaseError(f'{ROADMAP} Current State must declare exactly one "Current Phase: <N>" line with a number.')
+    return number
 
 def phase_branches(cwd):
     output = git('for-each-ref', '--format=%(refname:short)', 'refs/heads/' + PREFIX, cwd=cwd)
@@ -145,6 +148,66 @@ def status(cwd):
     for name in phase_branches(main) or ['(no phase branch)']:
         print(f'phase: {name} at {paths.get(name, "(no worktree)")}')
 
+def plan_state(main, rev, path, number):
+    """Current State of one committed plan, or None when it is not a plan of this phase."""
+    text = git('show', f'{rev}:{path}', cwd=main).lstrip('\ufeff').replace('\r\n', '\n') + '\n'
+    state = docs.current_state(path, text)
+    return state if re.search(rf'^Roadmap:\s*Phase\s+{number}\.?\s*$', state, re.M) else None
+
+def completed_plan(main, base, name, number):
+    """Path and Current State of the plan this phase moved to completed/; the active plan is already the next phase's."""
+    changed = git('diff', '--name-only', '--no-renames', '--diff-filter=AM', '-z', base, name, '--', COMPLETED_DIR,
+                  cwd=main).split('\0')
+    found = []
+    for path in changed:
+        if path.endswith('.md'):
+            state = plan_state(main, name, path, number)
+            if state is not None:
+                found.append((path, state))
+    if len(found) != 1:
+        raise PhaseError(f'expected one plan with "Roadmap: Phase {number}" moved to {COMPLETED_DIR} in this phase, '
+                         f'found {len(found)}. Complete the Planning Policy handoff in the worktree first.')
+    return found[0]
+
+def active_commands(main, revisions, number):
+    """Acceptance commands of this phase's active plan in the first listed revision that has one."""
+    for rev in revisions:
+        for path in git('ls-tree', '-r', '--name-only', '-z', rev, '--', docs.ACTIVE_DIR, cwd=main).split('\0'):
+            state = plan_state(main, rev, path, number) if path.endswith('.md') else None
+            if state is not None:
+                commands = []
+                for _, line in docs.prose_lines(state):
+                    try:
+                        commands += acceptance_commands(line)
+                    except GoalError as error:
+                        print(f'[NOTICE] cannot compare an acceptance line of {path}: {error}')
+                return commands
+    return []
+
+def check_planned(main, base, name, number, plan, commands):
+    """The handoff must not lose a check; a change made earlier in the phase is shown for the user to judge."""
+    revisions = git('log', '--format=%H', f'{base}..{name}', '--', docs.ACTIVE_DIR, cwd=main).split()
+    lost = [c for c in active_commands(main, [*revisions, base], number) if c not in commands]
+    if lost:
+        raise PhaseError(f'{plan} lost acceptance commands of the active plan in the handoff: {"; ".join(lost)}. '
+                         'Restore them. A change the user approved belongs in the active plan, committed before the handoff.')
+    changed = [c for c in active_commands(main, [base], number) if c not in commands] if revisions else []
+    if changed:
+        print(f'[NOTICE] acceptance commands dropped since the phase started: {"; ".join(changed)}. '
+              'This needs the user\'s approval.')
+
+def run_acceptance(plan, commands, path):
+    for command in commands:
+        print(f'--> acceptance: {command}', flush=True)
+        if subprocess.run(command, shell=True, cwd=path).returncode:
+            raise PhaseError(f'acceptance command failed: {command}; nothing was merged.')
+    if not commands:
+        print(f'[NOTICE] {plan} has no "Acceptance: `<command>`" line; acceptance rests on the evidence it records.')
+
+def snapshot(main, branch, name):
+    """Both branch tips and which branch each worktree has checked out."""
+    return git('rev-parse', branch, name, cwd=main), worktrees(main)
+
 def finish(summary, cwd, keep=False):
     main, branch = main_worktree(cwd)
     names = phase_branches(main)
@@ -155,6 +218,7 @@ def finish(summary, cwd, keep=False):
     if not match:
         raise PhaseError(f'{name}: branch name must be phase/<N>-<slug>.')
     number = int(match[1])
+    before = snapshot(main, branch, name)
     message = f'phase({number}): {summary.strip()}'
     errors = guard.message_errors(message)
     if errors:
@@ -163,7 +227,8 @@ def finish(summary, cwd, keep=False):
     if path is None:
         raise PhaseError(f'{name} has no worktree; recreate it with git worktree add.')
     if not clean(path):
-        raise PhaseError(f'{path} has uncommitted or untracked changes; commit or remove them first.')
+        raise PhaseError(f'{path} has uncommitted or untracked changes; commit those of this phase '
+                         'and ask the user about any others.')
     if not clean(main, untracked=False):
         raise PhaseError(f'main worktree {main} has uncommitted changes.')
     if subprocess.run(['git', 'merge-base', '--is-ancestor', branch, name], cwd=main).returncode:
@@ -174,18 +239,31 @@ def finish(summary, cwd, keep=False):
     if current_phase(git('show', f'{name}:{ROADMAP}', cwd=main)) == number:
         raise PhaseError(f'roadmap on {name} still says Current Phase: {number}. Complete the Planning Policy '
                          'handoff in the worktree first.')
-    print(f'--> verifying {name} in {path}')
+    plan, state = completed_plan(main, branch, name, number)
+    try:
+        commands = acceptance_commands(state)
+    except GoalError as error:
+        raise PhaseError(f'{plan}: {error}') from error
+    check_planned(main, branch, name, number, plan, commands)
+    print(f'--> verifying {name} in {path}', flush=True)
     if subprocess.run([sys.executable, 'tools/verify.py'], cwd=path).returncode:
         raise PhaseError('verification failed in the phase worktree; nothing was merged.')
-    git('merge', '--squash', name, cwd=main)
+    run_acceptance(plan, commands, path)
+    if snapshot(main, branch, name) != before or not clean(path) or not clean(main, untracked=False):
+        raise PhaseError(f'{main} or {path} changed during verification; inspect the changes, then finish again. '
+                         'Nothing was merged.')
+    verified = before[0].split()[1]
+    git('merge', '--squash', verified, cwd=main)
     committed = subprocess.run(['git', 'commit', '-m', message], cwd=main)
     if committed.returncode:
         subprocess.run(['git', 'reset', '--merge'], cwd=main)
         raise PhaseError('squash commit rejected by the hooks; the main branch is unchanged.')
     print(f'Merged {name} into {branch} as: {message}')
-    if not keep:
+    if git('rev-parse', name, cwd=main) != verified:
+        print(f'[NOTICE] {name} received commits after verification; they are not merged. Kept {path} and the branch.')
+    elif not keep:
         git('worktree', 'remove', str(path), cwd=main)
-        git('branch', '-D', name, cwd=main)
+        git('update-ref', '-d', f'refs/heads/{name}', verified, cwd=main)  # refuses if the branch moved
         print(f'Removed worktree {path} and branch {name}.')
 
 def main(argv=None):

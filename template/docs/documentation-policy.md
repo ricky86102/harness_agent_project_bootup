@@ -21,12 +21,13 @@ Apply to `AGENTS.md`, `ARCHITECTURE.md` and `docs/` (not `archive/`). Checker-en
 - Imperative, present tense. Name the command, path or threshold; drop the reasoning unless the rule is unclear without it.
 - Edit in place: replace or delete superseded text. Never append a correction or a "Note:" paragraph.
 - Prefer lists and tables to paragraphs. Add an example only when the rule is ambiguous without it.
-- Near a budget: shorten existing text first. Do not raise a limit to fit new text.
+- Near a budget: shorten existing text first, then move detail to its owning policy. Do not raise a limit to fit new text.
+- Never drop a required rule to fit. If it still does not fit, report the measured overage and ask the user.
 
 ### Budgets
 
-- `AGENTS.md` <= 6,000 characters; `ARCHITECTURE.md` <= 6,000 characters.
-- Required reading <= 16,000 characters: AGENTS, ARCHITECTURE and the active plan's title and Current State.
+- `AGENTS.md` <= 7,000 characters; `ARCHITECTURE.md` <= 6,000 characters.
+- Required reading <= 17,000 characters: AGENTS, ARCHITECTURE and the active plan's title and Current State.
 - `AGENTS.md` is a map: always-on rules plus reading triggers. Detailed rules belong to the policy that owns them, not to AGENTS.
 
 ### Commands
@@ -34,8 +35,17 @@ Apply to `AGENTS.md`, `ARCHITECTURE.md` and `docs/` (not `archive/`). Checker-en
 - Check: `python tools/check_docs.py`
 - Rotate old records: `python tools/check_docs.py --fix`, then review and stage both files.
 - Pre-commit (automatic): `python tools/check_docs.py --staged`, then `python tools/doc_review.py`.
-- `doc_review.py` sends only staged changes to these documents to a small model, judged against this Current State at HEAD.
+- `doc_review.py` sends a small model the staged diffs of these documents, their paths, this Current State at HEAD and the owner list.
+- It honors `harness.reviewer` only for `claude` or `codex`; otherwise it uses environment markers, then the first available CLI.
+- Before a review, confirm that the user's standing approval covers the selected provider and the content sent.
 - Fresh clone: `python tools/runs.py setup`
+
+### Review Outcomes
+
+- `pass` and `already approved`: the staged documents are reviewed; do not rerun.
+- `no document changes`: nothing was reviewed.
+- `reviewer unavailable`: the documents are unreviewed even when the commit is allowed; say so in your report.
+- Reported issues: fix them in place, stage and rerun. After 3 failed reviews, stop and report the remaining issues.
 
 ## Records
 

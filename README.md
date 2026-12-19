@@ -28,7 +28,7 @@ The script will:
 2. In a repository with history, record `harness.baseline` so older commits are exempt from the pre-push rules, then run `python tools/runs.py setup`: absolute hooks path, protected main branch (`harness.mainBranch`, the current branch), orphan `runs` branch and `runs/` worktree, and push refspecs once `origin` exists.
 3. Run initial regression tests and boundary verification to guarantee green-light status.
 
-Commit the scaffold on the main branch (the first commit is exempt from the phase-only rule), then start the first phase with `python tools/phase.py start <slug>`. After adding a remote, rerun `python tools/runs.py setup` and push with `git push -u origin <main> runs`. On a fresh clone, run `python tools/runs.py setup` once.
+Commit the scaffold on the main branch (the commit that adds the harness is exempt from the phase-only rule; in a repository with history, title it `phase(1): <summary>`), then start the first phase with `python tools/phase.py start <slug>`. After adding a remote, rerun `python tools/runs.py setup` and push with `git push -u origin <main> runs`. On a fresh clone, run `python tools/runs.py setup` once.
 
 ### 2. Instruct Your AI Agent
 
@@ -40,7 +40,7 @@ You can now immediately instruct Codex, Cursor, Claude, or Copilot:
 
 ## Daily Verification Commands
 
-- **Run all checks**:
+- **Run all checks** (add your own tests to `PRODUCT_CHECKS` in `tools/verify.py`; until then it reports product tests as not configured):
   ```bash
   python tools/verify.py
   ```
@@ -76,6 +76,7 @@ You can now immediately instruct Codex, Cursor, Claude, or Copilot:
   ```bash
   python tools/phase.py start subtitle-pipeline --loop
   python tools/loop.py plan --phase ../my-project.worktrees/phase-2-subtitle-pipeline
+  python tools/loop.py adopt --phase ../my-project.worktrees/phase-2-subtitle-pipeline <plan_id>
   python tools/loop.py approve --by alice
   python tools/loop.py run --phase ../my-project.worktrees/phase-2-subtitle-pipeline
   python tools/loop.py status
@@ -103,7 +104,7 @@ In an agent-first software engineering paradigm, the primary bottleneck is rarel
 While OpenAI outlined the macro principles of harness engineering, this toolkit operationalizes those concepts into concrete, executable code by blending extensive real-world pair-programming experience:
 
 1. **Mathematical Context Budget & Anti-Rot Engine (`check_docs.py`)**:
-   - Instead of letting documentation grow indefinitely, we impose strict mathematical character budgets (e.g., `AGENTS.md` $\le$ 6,000 chars, `ARCHITECTURE.md` $\le$ 6,000 chars, total must-read budget $\le$ 16,000 chars, roughly 4,500 tokens). The must-read budget counts only the active plan's title and `## Current State`; its `## Records` (work logs, attempts, evidence) are read on demand, so a long phase cannot crowd out the entrypoint. Policies such as Autonomous Mode and Loop Mode are not must-read: AGENTS routes to them only when their trigger fires, and the planning skills link them. A toolkit test (`tests/test_template_headroom.py`) keeps the shipped template at most 70% full for AGENTS, ARCHITECTURE and required reading, so a new project has room for its own rules. Policies have no headroom target: in-place edits, record rotation, line limits, duplicate checks and the document review keep them terse.
+   - Instead of letting documentation grow indefinitely, we impose strict mathematical character budgets (e.g., `AGENTS.md` $\le$ 7,000 chars, `ARCHITECTURE.md` $\le$ 6,000 chars, total must-read budget $\le$ 17,000 chars, roughly 4,800 tokens). The must-read budget counts only the active plan's title and `## Current State`; its `## Records` (work logs, attempts, evidence) are read on demand, so a long phase cannot crowd out the entrypoint. Policies such as Autonomous Mode and Loop Mode are not must-read: AGENTS routes to them only when their trigger fires, and the planning skills link them. A toolkit test (`tests/test_template_headroom.py`) keeps the shipped template at most 70% full for AGENTS, ARCHITECTURE and required reading, so a new project has room for its own rules. Policies have no headroom target: in-place edits, record rotation, line limits, duplicate checks and the document review keep them terse.
    - Every document adheres to a normalized two-section format: `# Title` $\rightarrow$ `## Current State` (rewritten in place; max 8,000 chars for owning policies, a runaway guard since they load only when triggered, 3,000 for the active plan, 2,000 for other docs) $\rightarrow$ `## Records` (max 5 entries).
    - **Terse Writing Rules**: `AGENTS.md` carries an always-on rule; `docs/documentation-policy.md` owns the details. `check_docs.py` rejects:
      - lines over 200 characters (one fact per line; fenced code exempt);
@@ -111,11 +112,11 @@ While OpenAI outlined the macro principles of harness engineering, this toolkit 
      - any normalized line of 80+ characters repeated in a second document (state a rule once, link elsewhere).
    - Verbosity is blocked where it starts, so budgets rarely force a later rewrite. Rules a checker cannot judge (imperative voice, edit in place, no appended notes) stay in the policy as text.
    - **Automated Historical Rotation**: When a document accumulates more than 5 logs, `python tools/check_docs.py --fix` automatically rotates older entries into `docs/archive/` while rewriting relative markdown links. The agent's working context stays permanently bounded and immune to token bloat.
-   - **AGENTS.md as a Map, Not an Encyclopedia**: Following OpenAI's progressive-disclosure guidance, `AGENTS.md` holds only always-on rules (precedence, hard permission gates, paused-plan authorization, evidence honesty, commit gate), commands, and a **reading-trigger table**. Each detailed rule set has exactly one owning policy, read only when its trigger fires:
+   - **AGENTS.md as a Map, Not an Encyclopedia**: Following OpenAI's progressive-disclosure guidance, `AGENTS.md` holds only always-on rules (precedence, hard permission gates, paused-plan authorization, evidence honesty, approval for pushes and external data, secrets, protection of unrelated work, commit gate), commands, and a **reading-trigger table**. Each detailed rule set has exactly one owning policy, read only when its trigger fires:
      - planning and roadmap work: `docs/exec-plans/README.md` (Planning Policy);
      - editing `docs/`: `docs/documentation-policy.md`;
      - autonomous work: `docs/autonomous-mode.md` plus the Planning Policy;
-     - any request that changes files (phase or runtime): `docs/work-modes.md`.
+     - any request that changes files (phase or runtime): `docs/work-modes.md`, which also owns the engineering rules for phase work (scope, regression tests, compatibility paths, dependencies, reruns, CI evidence, limits that cannot be met).
    - New rules go into their owning policy, so the entrypoint stays small. `check_docs.py` fails if a policy file is missing or `AGENTS.md` does not route to it.
 
 2. **Strategic Roadmap & Active Plan Duality (`docs/exec-plans/`)**:
@@ -162,13 +163,13 @@ While OpenAI outlined the macro principles of harness engineering, this toolkit 
 8. **Phase vs Runtime Work Modes (`docs/work-modes.md`)**:
    - Every request is classified first. **Phase**: the user explicitly advances the project (for a short-video project: improve the editing workflow, add subtitle generation). **Runtime**: the user wants routine output from the current pipeline (produce one video). Ambiguous requests are asked about, never silently promoted.
    - **Phase work runs in its own git worktree.** `python tools/phase.py start <slug>` creates `phase/<N>-<slug>` in a sibling directory (`<repo>.worktrees/`), where N is the roadmap `Current Phase`; one phase at a time. Commits there are free-form.
-   - `python tools/phase.py finish "<summary>"` refuses unless the phase worktree is clean, the main branch has not moved (otherwise merge it into the phase first), and the roadmap handoff is done. It then runs `tools/verify.py` in the worktree, squash-merges, commits `phase(<N>): <summary>`, and removes the worktree and branch. The main branch history stays one commit per phase.
+   - `python tools/phase.py finish "<summary>"` refuses unless the phase worktree is clean, the main branch has not moved (otherwise merge it into the phase first), and the roadmap handoff is done. It then runs `tools/verify.py` and the completed plan's `Acceptance:` commands in the worktree; a failure, a command lost in the handoff, or a branch or worktree that changed meanwhile merges nothing. Otherwise it squash-merges, commits `phase(<N>): <summary>`, and removes the worktree and branch. The main branch history stays one commit per phase.
    - **Runtime records live on an orphan `runs` branch**, checked out as the `runs/` worktree inside the main worktree (the main branch ignores `runs/`). The two branches share no history, so main-branch updates never require a rebase of `runs`, and daily records never touch the main history.
      - `python tools/runs.py setup` (run by bootstrap, and on every fresh clone) is idempotent: it points `core.hooksPath` at the main worktree's absolute `.githooks/` so the hooks also run in phase and runs worktrees, records `harness.mainBranch`, creates the orphan `runs` branch (seeded with a media-ignoring `.gitignore`) or tracks `origin/runs`, adds the `runs/` worktree, and adds `remote.origin.push` refspecs so one `git push` sends both branches.
      - `python tools/runs.py record <id> "<summary>"` stamps `runs/<id>/run.json` with the pipeline commit (`pipeline`, `pipeline_dirty`, `recorded_at`) while keeping fields the pipeline wrote, then commits `run(<id>): <summary>` on `runs`. `status` shows uncommitted and unpushed records.
-     - Daily flow: `git pull --ff-only` in the main worktree and `git pull --rebase` in `runs/`; run the pipeline into `runs/<id>/`; `record`; `git push`.
+     - Daily flow: `git pull --ff-only` in the main worktree and `git pull --rebase` in `runs/`; run the pipeline into `runs/<id>/`; `record`; `git push` once the user approves it.
    - **Enforcement** (`tools/git_guard.py`, wired as git hooks):
-     - `pre-commit`: the main branch accepts only a phase squash merge in progress (or the first commit), then runs docs and architecture checks; no branch except `runs` may stage `runs/`; phase and runs branches commit freely.
+     - `pre-commit`: the main branch accepts only a phase squash merge in progress (or the commit that adds the harness), then runs docs and architecture checks; no branch except `runs` may stage `runs/`; phase and runs branches commit freely.
      - `commit-msg`: main-branch subject `phase(<N>): <summary>` at most 72 characters, body at most 5 lines (trailers allowed), so git's verbose default squash message is rejected.
      - `pre-merge-commit`: no merge commits on the main branch.
      - `pre-push`: catches what local hooks cannot see, such as a fast-forward merge of a phase branch: merge commits and non-phase commits pushed to the main branch are refused, and so is any shared history between the main and `runs` branches. History before bootstrap (`harness.baseline`) is exempt.
@@ -201,7 +202,7 @@ While OpenAI outlined the macro principles of harness engineering, this toolkit 
     - `.codex/agents/*.toml` maps shared tiers to Terra investigation, Sol specified implementation and Astra complex implementation, with explicit model and effort settings.
     - `.codex/agent-budgets.json` lists allowed custom and built-in agents, explicit built-in models and step budgets. `tools/test_codex_config.py` checks these mappings against the definitions.
     - Codex budgets and read-only restrictions are behavioral instructions; no Codex tool hook is installed. Shared Git hooks enforce commits and pushes.
-    - `.agents/skills/` exposes document review and the `goal-plan` / `loop-plan` planning skills. Skills and MCP tools retain task authorization and host permission requirements; no blanket approval or MCP server is added.
+    - `.agents/skills/` exposes document review, session `handoff` and the `goal-plan` / `loop-plan` planning skills. Skills and MCP tools retain task authorization and host permission requirements; no blanket approval or MCP server is added.
     - Bootstrap preserves existing configuration. Merge defaults explicitly when adopting them in an existing project, and use a trusted project with a client that supports custom agents.
     - Configuration references: [custom agents](https://learn.chatgpt.com/docs/agent-configuration/subagents), [config reference](https://learn.chatgpt.com/docs/config-file/config-reference), and [skill discovery](https://learn.chatgpt.com/docs/build-skills).
 
@@ -247,12 +248,12 @@ my-project/
 │   ├── agent-budgets.json     # Tool-call budgets and stuck-signal thresholds per tier agent
 │   ├── loop-settings.json     # Pinned sandbox settings for loop workers (no network)
 │   ├── agents/                # implementer-opus, implementer-sonnet, researcher-haiku, loop-planner, loop-reviewer
-│   └── skills/                # doc-review, goal-plan, loop-plan (plan unattended runs with the user)
+│   └── skills/                # doc-review, handoff, goal-plan, loop-plan (plan unattended runs with the user)
 ├── .codex/
 │   ├── config.toml            # Concurrent subagent limit; preserves host model and permissions
 │   ├── agent-budgets.json     # Allowed Codex roles and behavioral step budgets
 │   └── agents/               # researcher-terra, implementer-sol, implementer-astra, loop-planner, loop-reviewer (TOML)
-├── .agents/skills/            # Codex skills: doc-review, goal-plan, loop-plan
+├── .agents/skills/            # Codex skills: doc-review, handoff, goal-plan, loop-plan
 ├── .githooks/
 │   ├── pre-commit             # Main branch: phase squash only; docs & architecture checks; LLM document review
 │   ├── commit-msg             # Main branch: concise "phase(<N>): ..." messages
@@ -262,7 +263,7 @@ my-project/
 │   ├── check_docs.py          # Enforces doc budget, planning rules & auto-rotates old logs
 │   ├── check_architecture.py  # AST / comment-aware checker for Core purity & UI boundaries
 │   ├── git_guard.py           # Git hook logic for the phase / runtime workflow
-│   ├── phase.py               # start [--loop] / status / finish a phase worktree (squash merge)
+│   ├── phase.py               # start [--loop] / status / finish a phase worktree (verify, acceptance, squash merge)
 │   ├── goal.py                # Builds the /goal condition from the active plan
 │   ├── check_loop_plan.py     # Loop ledger and approval validation
 │   ├── loop.py                # Loop driver: plan / adopt / approve / run / resume / status / report / pause / unpause / steer
@@ -285,9 +286,11 @@ my-project/
 │   ├── test_agent_budget.py   # Regression tests for model routing and step budgets
 │   ├── test_codex_config.py   # Codex definition, allowlist and built-in model consistency
 │   ├── test_goal.py           # /goal condition and plan readiness checks
-│   ├── test_skills.py         # Planning skills: both hosts, policy links, no copied rules
+│   ├── test_phase.py          # phase.py finish: acceptance commands gate the merge
+│   ├── test_verify.py         # verify.py reports product tests that are not configured
+│   ├── test_skills.py         # Skills: both hosts, policy links, no copied rules
 │   ├── test_loop*.py, test_check_loop_plan.py # Loop driver, hosts, planning, safety and ledger tests (no model calls)
-│   └── verify.py              # Single pipeline command to run all validations
+│   └── verify.py              # Runs all checks; register the project's own tests in PRODUCT_CHECKS
 ├── docs/
 │   ├── README.md              # Navigation-only document index (consult on-demand)
 │   ├── documentation-policy.md# Owner: two-section structure, budgets, rotation
