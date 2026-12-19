@@ -45,7 +45,7 @@ def blocked_reason(command, branch, protected, runs='runs'):
             args = match[1]
             if re.search(r'--(?:squash|abort|continue|quit)\b', args):
                 continue
-            if '--ff-only' in args and 'phase/' not in args:
+            if '--ff-only' in args and not re.search(r'\b(?:phase|fix)/', args):
                 continue
             return (f'{branch} accepts only squash merges; run python tools/phase.py finish "<summary>" '
                     '(or git pull --ff-only / --rebase to sync a remote).')

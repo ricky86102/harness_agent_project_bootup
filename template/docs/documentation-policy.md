@@ -11,6 +11,9 @@ Owner of documentation rules. `tools/check_docs.py` enforces them.
 - Current State limit: 8,000 characters for owning policies, 3,000 for the active plan, 2,000 for every other document.
 - Records: `### YYYY-MM-DD Title`, newest first, at most 5 entries. `--fix` rotates older entries to `docs/archive/` and rewrites links.
 
+- `docs/ungoverned.txt` lists product documents that keep their own format: an exact path, or a folder ending in `/`, per line.
+- Only the user adds entries. Harness documents cannot be listed.
+
 ### Writing Rules
 
 Apply to `AGENTS.md`, `ARCHITECTURE.md` and `docs/` (not `archive/`). Checker-enforced rules are marked (checked).

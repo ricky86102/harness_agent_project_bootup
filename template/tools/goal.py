@@ -45,6 +45,12 @@ def acceptance_commands(state):
     return commands
 
 
+def manual_criteria(state):
+    """Acceptance lines without a command; someone has to judge them."""
+    lines = (re.match(r'\s*(?:[-*]\s*)?Acceptance:(.*)$', line, re.I) for _, line in docs.prose_lines(state))
+    return [match[1].strip() for match in lines if match and '`' not in match[1] and match[1].strip()]
+
+
 def build(texts, has_ledger=False, turns=DEFAULT_TURNS):
     """Return the /goal line, or raise GoalError when the plan is not ready for an unattended run."""
     errors = docs.check_planning(texts)

@@ -53,15 +53,80 @@ class CoreScriptTest(unittest.TestCase):
 
 class UiTest(unittest.TestCase):
     def test_absolute_position_fails(self):
-        self.assertTrue(arch.ui_violations('.tsx', "const s = { position: 'absolute' };\n"))
-        self.assertTrue(arch.ui_violations('.css', '.a { position: absolute; }\n'))
+        self.assertTrue(arch.ui_violations('.tsx', "const s = { position: 'absolute', left: 120 };\n"))
+        self.assertTrue(arch.ui_violations('.css', '.a { position: absolute; top: 12px; }\n'))
+        self.assertTrue(arch.ui_violations('.css', '.a { position: absolute; inset: 0 var(--gap, 4px) 12px 0; }\n'))
+        self.assertTrue(arch.ui_violations('.css', '.a { position: absolute; inset:\n  0\n  12px; }\n'))
+        self.assertTrue(arch.ui_violations('.css', '.a { inset: 0 0 0 1.5px; position: absolute; }\n'))
         self.assertTrue(arch.ui_violations('.gd', 'offset_left = 10\n'))
+
+    def test_responsive_overlay_is_only_a_review_signal(self):
+        for suffix, text in (('.css', '.a { position: absolute; inset: 0; }\n.b { top: 12px; }\n'),
+                             ('.css', '.a { position: absolute; left: 50%; top: var(--gap-12); }\n'),
+                             ('.css', '.a { position: absolute; left: calc(100% / 2); top: 1rem; }\n'),
+                             ('.tsx', "const s = { position: 'absolute', top: height / 2 };\n"),
+                             ('.tsx', "const s = { position: 'absolute', left: 0, right: 0, zIndex: 5 };\n")):
+            with self.subTest(text=text):
+                self.assertEqual(arch.ui_violations(suffix, text), [])
+                self.assertEqual(len(arch.ui_signals(suffix, text)), 1)
 
     def test_comments_pass(self):
         self.assertEqual(arch.ui_violations('.css', '/* never position: absolute */\n.a { display: flex; }\n'), [])
         self.assertEqual(arch.ui_violations('.gd', '# offset_left = 10\n'), [])
 
+class LayerTest(unittest.TestCase):
+    LAYERS = {'core', 'data', 'ui', 'storage', 'events', 'types'}
+
+    def check(self, path, text):
+        return [message for _, message in arch.layer_violations(path, text, self.LAYERS)]
+
+    def test_imports_of_outer_layers_fail(self):
+        for path, text in (
+                ('core/a.py', 'from src.ui.layout import View\n'), ('core/a.py', 'import src.ui\n'),
+                ('core/a.py', 'from src import ui\n'), ('core/a.py', 'from ui.layout import View\n'),
+                ('core/a.py', 'from ..ui import layout\n'), ('core/deep/a.py', 'from ... import ui\n'),
+                ('core/a.ts', "import { View } from '../ui/layout';\n"), ('core/a.ts', "import '@/ui/theme';\n"),
+                ('core/a.ts', "const v = require('src/ui/layout');\n"), ('core/a.ts', "import '/src/ui/x';\n"),
+                ('core/a.ts', "import '../../src/ui/x';\n"), ('core/a.ts', "import '@/src/ui/x';\n"),
+                ('core/a.gd', 'const V = preload("res://src/ui/view.gd")\n'),
+                ('core/a.rs', 'use crate::ui::View;\n'), ('core/mod.rs', 'use super::ui::View;\n'),
+                ('core/a.rs', 'use super::super::ui::View;\n'),
+                ('core/a.rs', 'use crate::{core::{b, c}, ui::View};\n'), ('core/a.go', 'import (\n  "example.com/app/src/ui"\n)\n')):
+            with self.subTest(text=text):
+                self.assertEqual(self.check(path, text), ['core must not import layer ui'])
+
+    def test_allowed_imports_pass(self):
+        for path, text in (
+                ('core/a.py', 'from src.data import schema\nfrom src.core.b import x\nfrom . import ui\nimport json\n'),
+                ('core/deep/a.py', 'from ..b import ui\n'), ('core/a.ts', "import x from './ui';\nimport y from 'react';\n"),
+                ('core/a.ts', "// import '../ui/x'\nconst s = \"from '../ui/x'\";\n"),
+                ('core/a.ts', "import e from 'events';\nimport t from 'types/x';\n"), ('core/a.py', 'import types\n'),
+                ('core/a.rs', 'use super::ui::X;\nuse crate::{core::ui, data::x};\n'),
+                ('core/a.rs', '// crate::ui\nuse crate::core::b;\n')):
+            with self.subTest(text=text):
+                self.assertEqual(self.check(path, text), [])
+
 class ScanTest(unittest.TestCase):
+    def test_coverage_gaps_are_stated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'src/core').mkdir(parents=True)
+            (root / 'src/core/.gitkeep').write_text('', encoding='utf-8')
+            self.assertEqual(arch.inspect(root)[2], [
+                'src/core: no supported source files; nothing was checked',
+                'src/ui: no supported source files; nothing was checked'])
+            (root / 'src/core/a.py').write_text('x = 1\n', encoding='utf-8')
+            (root / 'src/core/b.lua').write_text('x = 1\n', encoding='utf-8')
+            self.assertEqual(arch.inspect(root)[2][0], 'src/core: 1 files scanned (1 .py); not scanned: 1 .lua')
+
+    def test_scan_reports_a_layer_import(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for folder in ('src/core', 'src/ui'):
+                (root / folder).mkdir(parents=True)
+            (root / 'src/core/a.py').write_text('from src.ui.layout import View\n', encoding='utf-8')
+            self.assertEqual(arch.scan(root), ['src/core/a.py:1: core must not import layer ui'])
+
     def test_scan_reports_path_and_line(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

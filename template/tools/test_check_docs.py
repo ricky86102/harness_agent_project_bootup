@@ -1,6 +1,9 @@
 """Documentation guard regression tests."""
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 import check_docs as docs
 
 class DocsRegressionTest(unittest.TestCase):
@@ -224,6 +227,46 @@ class RoutingRulesTest(unittest.TestCase):
         texts['AGENTS.md'] = texts['AGENTS.md'].replace(f'[p]({policy})\n', '')
         texts[docs.HOST_INDEX] = texts[docs.HOST_INDEX].replace('## Records', '[docs](../documentation-policy.md)\n\n## Records')
         self.assertTrue(any(f'must route to {policy}' in e for e in docs.check_routes(texts)))
+
+class UngovernedTest(unittest.TestCase):
+    def test_listed_product_documents_keep_their_format(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'docs' / 'api').mkdir(parents=True)
+            for name in ('docs/guide.md', 'docs/api/a.md', 'docs/other.md'):
+                (root / name).write_text('# Guide\n\n## Usage\n', encoding='utf-8')
+            (root / docs.UNGOVERNED).write_text('# kept\ndocs/guide.md\ndocs/api/\n', encoding='utf-8')
+            subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
+            subprocess.run(['git', 'add', '.'], cwd=root, check=True, capture_output=True)
+            for staged in (False, True):
+                with self.subTest(staged=staged):
+                    self.assertEqual([n for n in docs.Snapshot(root, staged).texts], ['docs/other.md'])
+
+    def test_rotation_never_overwrites_an_exempt_archive(self):
+        log = ''.join(f'### 2026-01-{day:02} Log\n\n- done\n\n' for day in range(9, 2, -1))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(docs, 'check_snapshot', lambda *_, **__: []):
+            root = Path(tmp)
+            (root / 'docs' / 'archive').mkdir(parents=True)
+            text = '# A\n\n## Current State\n\nFact.\n\n## Records\n\n' + log
+            for name in ('docs/a.md', 'docs/0-first.md'):
+                (root / name).write_text(text, encoding='utf-8')
+            (root / 'docs/archive/a.md').write_text('mine', encoding='utf-8')
+            (root / docs.UNGOVERNED).write_text('docs/archive/a.md\n', encoding='utf-8')
+            self.assertTrue(docs.rotate_logs(root)[0])
+            self.assertEqual((root / 'docs/archive/a.md').read_text(encoding='utf-8'), 'mine')
+            self.assertEqual((root / 'docs/0-first.md').read_text(encoding='utf-8'), text)
+
+    def test_only_whole_lines_are_comments(self):
+        self.assertEqual(docs.ungoverned('\ufeff# note\n\ndocs/api/#12.md\n'), ('docs/api/#12.md',))
+
+    def test_harness_documents_cannot_be_listed(self):
+        class Fake:
+            texts, exists = {}, staticmethod(lambda name: True)
+        for entry, bad in (('docs/', True), ('docs/exec-plans/active/p.md', True), ('docs/work-modes.md', True),
+                           ('AGENTS.md', True), ('docs/api/', False)):
+            Fake.ungoverned = (entry,)
+            with self.subTest(entry=entry):
+                self.assertEqual(any(docs.UNGOVERNED in e for e in docs.check_snapshot(Fake())), bad)
 
 if __name__ == '__main__':
     unittest.main()

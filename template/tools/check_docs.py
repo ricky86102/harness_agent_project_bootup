@@ -27,6 +27,7 @@ FILLER = ('please note', 'note that', 'it is important', 'it should be noted', '
           'needless to say', 'in other words', 'it is worth noting')
 FILLER_RE = re.compile(r'\b(?:' + '|'.join(re.escape(f) for f in FILLER) + r')\b', re.I)
 MANIFEST = 'docs/references/workflow-preservation.json'
+UNGOVERNED = 'docs/ungoverned.txt'  # product documents that keep their own format; only the user adds entries
 ROADMAP = 'docs/exec-plans/roadmap.md'
 ACTIVE_DIR = 'docs/exec-plans/active/'
 HOST_INDEX = 'docs/hosts/README.md'
@@ -40,10 +41,27 @@ def git(root, *args, data=None):
 def is_document(name):
     return name in (*LIMITS, 'CLAUDE.md') or (name.startswith('docs/') and name.endswith('.md'))
 
+def ungoverned(text):
+    """Exact paths, or folders ending in a slash, one per line; a line starting with # is a comment."""
+    lines = text.removeprefix('\ufeff').splitlines()
+    return tuple(line.strip() for line in lines if line.strip() and not line.startswith('#'))
+
+def covers(entry, name):
+    return name == entry or entry.endswith('/') and name.startswith(entry)
+
+def is_governed(name, exempt):
+    return is_document(name) and not any(covers(entry, name) for entry in exempt)
+
 class Snapshot:
     def __init__(self, root, staged=False):
         self.root, self.staged = root, staged
         self.texts = {}
+        if staged:
+            listed = git(root, 'ls-files', '-z', '--', UNGOVERNED)
+            listing = git(root, 'cat-file', 'blob', ':' + UNGOVERNED) if listed else b''
+        else:
+            listing = (root / UNGOVERNED).read_bytes() if (root / UNGOVERNED).is_file() else b''
+        self.ungoverned = ungoverned(listing.decode('utf-8-sig'))
         if staged:
             entries = git(root, 'ls-files', '--stage', '-z').split(b'\0')
             self.paths, blobs = set(), []
@@ -54,7 +72,7 @@ class Snapshot:
                 self.paths.add(name)
                 if stage != b'0':
                     raise ValueError(f'Unmerged index entry: {name}')
-                if is_document(name) or name == MANIFEST:
+                if is_governed(name, self.ungoverned) or name == MANIFEST:
                     if mode not in (b'100644', b'100755'):
                         raise ValueError(f'{name}: document must be a regular file.')
                     blobs.append((name, oid))
@@ -73,7 +91,7 @@ class Snapshot:
             paths += sorted((root / 'docs').rglob('*.md'))
             for path in paths:
                 name = path.relative_to(root).as_posix()
-                if path.is_file():
+                if path.is_file() and (is_governed(name, self.ungoverned) or name == MANIFEST):
                     self.texts[name] = path.read_text(encoding='utf-8-sig')
             self.paths = set(self.texts)
 
@@ -147,6 +165,10 @@ def state_limit(name):
 
 def check_snapshot(snapshot, allow_rotation=False):
     errors, texts = [], snapshot.texts
+    for entry in getattr(snapshot, 'ungoverned', ()):
+        harness = (*POLICIES, ROADMAP, ACTIVE_DIR)
+        if not entry.startswith('docs/') or entry.startswith('docs/exec-plans/') or any(covers(entry, p) for p in harness):
+            errors.append(f'{UNGOVERNED}: {entry} must name product documents under docs/, not harness documents.')
     for name, limit in LIMITS.items():
         if name not in texts:
             errors.append(f'{name}: required file missing.')
@@ -321,14 +343,18 @@ def rotate_logs(root):
     errors = check_snapshot(snapshot, allow_rotation=True)
     if errors:
         return errors, []
-    changed = []
+    changed, due = [], []
     for name, text in snapshot.texts.items():
         if not name.startswith('docs/') or name.startswith('docs/archive/') or not name.endswith('.md'):
             continue
         _, entries, start = parse_document(name, text)
-        if len(entries) <= MAX_LOG:
-            continue
-        archive = 'docs/archive/' + name.removeprefix('docs/')
+        if len(entries) > MAX_LOG:
+            due.append((name, text, entries, start, 'docs/archive/' + name.removeprefix('docs/')))
+    # Settle every destination before the first write.
+    taken = [archive for *_, archive in due if archive not in snapshot.texts and (root / archive).exists()]
+    if taken:
+        return [f'{archive}: exists but is listed in {UNGOVERNED}; move it, then rotate again.' for archive in taken], []
+    for name, text, entries, start, archive in due:
         previous = snapshot.texts.get(archive, '# ' + PurePosixPath(name).stem + ': Historical Records\n\n')
         counts, moved = Counter(), []
         for entry in entries[MAX_LOG:]:

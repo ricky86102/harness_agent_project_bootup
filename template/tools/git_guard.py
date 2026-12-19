@@ -5,7 +5,7 @@ also run in phase worktrees and in the runs worktree.
 
 Main branch (git config harness.mainBranch):
   - pre-commit: only a phase squash merge in progress (or the commit that adds the harness); then docs and architecture checks;
-  - commit-msg: "phase(<N>): <summary>", concise;
+  - commit-msg: "phase(<N>): <summary>" or "fix: <summary>", concise;
   - pre-merge-commit: refuse merge commits (squash only).
 Runs branch (git config harness.runsBranch, default runs): runtime records, free-form commits.
 Every branch except runs: never stage the runs/ worktree path; validate staged loop ledgers and approvals; document changes pass
@@ -23,9 +23,19 @@ DEFAULT_RUNS_BRANCH = 'runs'
 RUNS_DIR = 'runs'
 HARNESS_FILE = 'tools/git_guard.py'
 ZERO = '0' * 40
-PHASE_SUBJECT = re.compile(r'^phase\((\d+)\): \S.{0,59}$')
+MAIN_SUBJECT = re.compile(r'^(?:phase\(\d+\)|fix): \S.{0,59}$')
 TRAILER = re.compile(r'^[A-Za-z][A-Za-z0-9-]*: \S')
 MAX_BODY_LINES = 5
+# Direction, rules, invariants and their enforcement change only in a phase, never in a `fix: ...` commit.
+FIX_PROTECTED = (
+    'AGENTS.md', 'CLAUDE.md', 'ARCHITECTURE.md', '.cursorrules', '.githooks/', '.claude/', '.codex/', '.agents/',
+    'docs/exec-plans/', 'docs/hosts/', 'docs/ungoverned.txt', 'docs/autonomous-mode.md', 'docs/documentation-policy.md',
+    'docs/loop-mode.md', 'docs/model-routing.md', 'docs/work-modes.md',
+    'tools/agent_budget.py', 'tools/agent_guard.py', 'tools/check_architecture.py', 'tools/check_docs.py',
+    'tools/check_loop_plan.py', 'tools/doc_review.py', 'tools/doc_review_prompt.md', 'tools/git_guard.py',
+    'tools/goal.py', 'tools/harness.py', 'tools/loop.py', 'tools/loop_hosts.py', 'tools/loop_planning.py',
+    'tools/loop_process.py', 'tools/loop_records.py', 'tools/loop_result.schema.json', 'tools/loop_sandbox.py',
+    'tools/loop_secrets.py', 'tools/phase.py', 'tools/runs.py', 'tools/verify.py')
 
 def git(*args, cwd=None, check=True):
     result = subprocess.run(['git', *args], cwd=cwd, capture_output=True, text=True,
@@ -70,14 +80,25 @@ def message_errors(text):
         return ['empty commit message']
     subject, body = lines[0], lines[1:]
     errors = []
-    if not PHASE_SUBJECT.match(subject):
-        errors.append(f'subject must read "phase(<N>): <summary>" (at most 72 characters), got {subject!r}')
+    if not MAIN_SUBJECT.match(subject):
+        errors.append(f'subject must read "phase(<N>): <summary>" or "fix: <summary>" (at most 72 characters), got {subject!r}')
     if body and body[0]:
         errors.append('separate the subject and the body with a blank line')
     prose = [line for line in body if line and not TRAILER.match(line)]
     if len(prose) > MAX_BODY_LINES:
         errors.append(f'body has {len(prose)} lines > {MAX_BODY_LINES}; keep the main-branch message concise')
     return errors
+
+def fix_protected(path):
+    return any(path.startswith(entry) if entry.endswith('/') else path == entry for entry in FIX_PROTECTED)
+
+def fix_errors(text, paths):
+    subject = next((line for line in text.splitlines() if line.strip() and not line.startswith('#')), '')
+    held = [path for path in paths if fix_protected(path)] if subject.startswith('fix:') else []
+    return [f'a fix must not change {", ".join(held)}; use a phase'] if held else []
+
+def staged_paths():
+    return [p for p in git('diff', '--cached', '--name-only', '--no-renames', '-z').split('\0') if p]
 
 def fail(errors, hint):
     print('\n'.join(f'[git_guard] {e}' for e in errors), file=sys.stderr)
@@ -112,7 +133,7 @@ def pre_commit():
     branch = current_branch()
     if branch == runs_branch():
         return 0
-    staged = git('diff', '--cached', '--name-only', '--no-renames', '-z').split('\0')
+    staged = staged_paths()
     leaked = runs_paths(staged)
     if leaked:
         return fail([f'{branch or "HEAD"} stages runs worktree path {p}' for p in leaked],
@@ -127,14 +148,15 @@ def pre_commit():
         return run_checks()
     if not git_state('SQUASH_MSG'):
         return fail([f'direct commit on {branch}'],
-                    'Main receives only phase squash commits. Phase work: python tools/phase.py start <slug>. '
+                    'Main receives only squash commits. Work in a worktree: python tools/phase.py start <slug> [--fix]. '
                     'Runtime records: python tools/runs.py record <id> "<summary>".')
     return run_checks() or review_docs()
 
 def commit_msg(path):
     if current_branch() not in protected_branches() or not head_exists():
         return 0
-    errors = message_errors(Path(path).read_text(encoding='utf-8', errors='replace'))
+    text = Path(path).read_text(encoding='utf-8', errors='replace')
+    errors = message_errors(text) + fix_errors(text, staged_paths())
     return fail(errors, 'See docs/work-modes.md.') if errors else 0
 
 def pre_merge_commit():
@@ -150,7 +172,9 @@ def commit_errors(sha):
         return []  # root commit
     if len(parents) > 1:
         return [f'{sha[:10]}: merge commit; the main branch accepts only phase squash commits']
-    return [f'{sha[:10]}: {e}' for e in message_errors(git('log', '-1', '--format=%B', sha))]
+    text = git('log', '-1', '--format=%B', sha)
+    paths = git('diff-tree', '-r', '--no-commit-id', '--name-only', '--no-renames', '-z', sha).split('\0')
+    return [f'{sha[:10]}: {e}' for e in message_errors(text) + fix_errors(text, paths)]
 
 def shared_history(main_sha, runs_sha):
     return bool(main_sha and runs_sha and git('merge-base', main_sha, runs_sha, check=False))
@@ -170,11 +194,11 @@ def pre_push(remote, lines):
         if name not in protected:
             continue
         tips['main'] = local_sha
-        exclude = ['--not', f'--remotes={remote}']
-        if remote_sha != ZERO and git('cat-file', '-e', remote_sha + '^{commit}', check=False) is not None:
-            exclude.append(remote_sha)
-        if baseline:
-            exclude.append(baseline)
+        # Everything new to this branch, even commits that the remote already holds on another branch.
+        if remote_sha != ZERO and git('cat-file', '-e', remote_sha + '^{commit}', check=False) is None:
+            errors.append(f'{remote}/{name} has commits that are not here; run git fetch {remote}, then integrate them')
+            continue
+        exclude = ['--not', *(rev for rev in (remote_sha, baseline) if rev and rev != ZERO)]
         for sha in git('rev-list', local_sha, *exclude).split():
             errors += commit_errors(sha)
     main_tip = tips.get('main') or git('rev-parse', '-q', '--verify', protected[0], check=False)

@@ -20,6 +20,8 @@ class TemplateHeadroomTest(unittest.TestCase):
         for name, text in texts.items():
             with self.subTest(document=name):
                 self.assertLessEqual(len(text), docs.LIMITS[name] * PROJECT_SHARE)
+        neutral = (TEMPLATE.parent / 'profiles/neutral/ARCHITECTURE.md').read_text(encoding='utf-8')
+        self.assertLessEqual(len(neutral), docs.LIMITS['ARCHITECTURE.md'] * PROJECT_SHARE)
         self.assertLessEqual(docs.required_reading(texts), docs.REQUIRED_LIMIT * PROJECT_SHARE)
 
 

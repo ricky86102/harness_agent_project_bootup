@@ -1,6 +1,8 @@
 """Phase workflow: one git worktree per roadmap phase, squash-merged to the main branch as one commit.
 
   python tools/phase.py start <slug> [--loop]  create a phase worktree, optionally with an empty task ledger
+  python tools/phase.py start <slug> --fix     create a worktree for a small correction outside the roadmap
+  python tools/phase.py finish "<summary>" --fix  verify and squash-merge the correction as "fix: <summary>"
   python tools/phase.py status              show the phase branch and worktree
   python tools/phase.py finish "<summary>"  verify, run the plan's acceptance commands, squash-merge as
                                            "phase(<N>): <summary>", remove worktree and branch
@@ -19,11 +21,12 @@ import check_docs as docs
 from check_loop_plan import DEFAULT_BUDGET
 from doc_review import session_engine
 import git_guard as guard
-from goal import GoalError, acceptance_commands
+from goal import GoalError, acceptance_commands, manual_criteria
 
 ROADMAP = 'docs/exec-plans/roadmap.md'
 COMPLETED_DIR = 'docs/exec-plans/completed/'
 PREFIX = 'phase/'
+FIX_PREFIX = 'fix/'
 SLUG = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')
 BRANCH = re.compile(r'^phase/(\d+)-[a-z0-9-]+$')
 
@@ -59,8 +62,15 @@ def current_phase(text):
         raise PhaseError(f'{ROADMAP} Current State must declare exactly one "Current Phase: <N>" line with a number.')
     return number
 
-def phase_branches(cwd):
-    output = git('for-each-ref', '--format=%(refname:short)', 'refs/heads/' + PREFIX, cwd=cwd)
+def committed_phase(main, rev):
+    try:
+        text = git('show', f'{rev}:{ROADMAP}', cwd=main)
+    except PhaseError as error:
+        raise PhaseError(f'{rev} has no {ROADMAP}; commit the harness scaffold on the main branch first.') from error
+    return current_phase(text)
+
+def phase_branches(cwd, prefix=PREFIX):
+    output = git('for-each-ref', '--format=%(refname:short)', 'refs/heads/' + prefix, cwd=cwd)
     return [b for b in output.splitlines() if b]
 
 def clean(cwd, untracked=True):
@@ -117,17 +127,24 @@ def scaffold_loop(worktree, plan, tests):
     git('add', '--', plan, ledger_name, cwd=worktree)
     git('commit', '-m', 'loop: scaffold ledger', cwd=worktree)
 
-def start(slug, cwd, loop=False):
+def start(slug, cwd, loop=False, fix=False):
     if not SLUG.match(slug):
         raise PhaseError('slug must be lowercase words joined by hyphens, e.g. subtitle-pipeline.')
     main, branch = main_worktree(cwd)
-    existing = phase_branches(main)
+    kind, prefix = ('fix', FIX_PREFIX) if fix else ('phase', PREFIX)
+    existing = phase_branches(main, prefix)
     if existing:
-        raise PhaseError(f'one phase at a time; finish or remove {", ".join(existing)} first.')
+        raise PhaseError(f'one {kind} at a time; finish or remove {", ".join(existing)} first.')
     if not guard.head_exists(main):
         raise PhaseError('commit the initial scaffold on the main branch first.')
     base = git('rev-parse', branch, cwd=main)
-    number = current_phase(git('show', f'{base}:{ROADMAP}', cwd=main))
+    if fix:
+        name, path = FIX_PREFIX + slug, main.parent / f'{main.name}.worktrees' / f'fix-{slug}'
+        git('worktree', 'add', '-b', name, str(path), base, cwd=main)
+        print(f'Fix started on {name}\n  worktree: {path}\n'
+              f'Work and commit only in that worktree. Finish with: python tools/phase.py finish "<summary>" --fix')
+        return
+    number = committed_phase(main, base)
     if loop:
         plan, tests = loop_plan(main, base)
     name = f'{PREFIX}{number}-{slug}'
@@ -144,9 +161,11 @@ def start(slug, cwd, loop=False):
 def status(cwd):
     main, branch = main_worktree(cwd)
     paths = {b: p for p, b in worktrees(main)}
-    print(f'main: {branch} at {main} (roadmap Current Phase {current_phase(git("show", f"HEAD:{ROADMAP}", cwd=main))})')
+    print(f'main: {branch} at {main} (roadmap Current Phase {committed_phase(main, "HEAD")})')
     for name in phase_branches(main) or ['(no phase branch)']:
         print(f'phase: {name} at {paths.get(name, "(no worktree)")}')
+    for name in phase_branches(main, FIX_PREFIX):
+        print(f'fix: {name} at {paths.get(name, "(no worktree)")}')
 
 def plan_state(main, rev, path, number):
     """Current State of one committed plan, or None when it is not a plan of this phase."""
@@ -196,6 +215,12 @@ def check_planned(main, base, name, number, plan, commands):
         print(f'[NOTICE] acceptance commands dropped since the phase started: {"; ".join(changed)}. '
               'This needs the user\'s approval.')
 
+def check_fix(main, branch, name):
+    changed = git('diff', '--name-only', '--no-renames', '-z', branch, name, cwd=main).split('\0')
+    errors = guard.fix_errors('fix: ', changed)
+    if errors:
+        raise PhaseError('; '.join(errors))
+
 def run_acceptance(plan, commands, path):
     for command in commands:
         print(f'--> acceptance: {command}', flush=True)
@@ -208,18 +233,34 @@ def snapshot(main, branch, name):
     """Both branch tips and which branch each worktree has checked out."""
     return git('rev-parse', branch, name, cwd=main), worktrees(main)
 
-def finish(summary, cwd, keep=False):
+def handoff(main, branch, name, number):
+    """The finished plan and its acceptance commands, once the Planning Policy handoff is complete."""
+    if committed_phase(main, name) == number:
+        raise PhaseError(f'roadmap on {name} still says Current Phase: {number}. Complete the Planning Policy '
+                         'handoff in the worktree first.')
+    plan, state = completed_plan(main, branch, name, number)
+    try:
+        commands, manual = acceptance_commands(state), manual_criteria(state)
+    except GoalError as error:
+        raise PhaseError(f'{plan}: {error}') from error
+    check_planned(main, branch, name, number, plan, commands)
+    for criterion in manual:
+        print(f'[NOTICE] manual criterion, not checked here: {criterion}')
+    return plan, commands
+
+def finish(summary, cwd, keep=False, fix=False):
     main, branch = main_worktree(cwd)
-    names = phase_branches(main)
+    kind = 'fix' if fix else 'phase'
+    names = phase_branches(main, FIX_PREFIX if fix else PREFIX)
     if len(names) != 1:
-        raise PhaseError(f'expected exactly one phase branch, found {names or "none"}.')
+        raise PhaseError(f'expected exactly one {kind} branch, found {names or "none"}.')
     name = names[0]
     match = BRANCH.match(name)
-    if not match:
+    if not fix and not match:
         raise PhaseError(f'{name}: branch name must be phase/<N>-<slug>.')
-    number = int(match[1])
+    number = None if fix else int(match[1])
     before = snapshot(main, branch, name)
-    message = f'phase({number}): {summary.strip()}'
+    message = f'fix: {summary.strip()}' if fix else f'phase({number}): {summary.strip()}'
     errors = guard.message_errors(message)
     if errors:
         raise PhaseError('; '.join(errors))
@@ -227,28 +268,25 @@ def finish(summary, cwd, keep=False):
     if path is None:
         raise PhaseError(f'{name} has no worktree; recreate it with git worktree add.')
     if not clean(path):
-        raise PhaseError(f'{path} has uncommitted or untracked changes; commit those of this phase '
+        raise PhaseError(f'{path} has uncommitted or untracked changes; commit those of this {kind} '
                          'and ask the user about any others.')
     if not clean(main, untracked=False):
         raise PhaseError(f'main worktree {main} has uncommitted changes.')
     if subprocess.run(['git', 'merge-base', '--is-ancestor', branch, name], cwd=main).returncode:
-        raise PhaseError(f'{branch} moved since the phase started. In {path} run: git merge {branch}, '
+        raise PhaseError(f'{branch} moved since the {kind} started. In {path} run: git merge {branch}, '
                          're-verify, commit, then finish again.')
     if git('rev-list', '--count', f'{branch}..{name}', cwd=main) == '0':
         raise PhaseError(f'{name} has no commits beyond {branch}.')
-    if current_phase(git('show', f'{name}:{ROADMAP}', cwd=main)) == number:
-        raise PhaseError(f'roadmap on {name} still says Current Phase: {number}. Complete the Planning Policy '
-                         'handoff in the worktree first.')
-    plan, state = completed_plan(main, branch, name, number)
-    try:
-        commands = acceptance_commands(state)
-    except GoalError as error:
-        raise PhaseError(f'{plan}: {error}') from error
-    check_planned(main, branch, name, number, plan, commands)
+    plan, commands = None, []
+    if fix:
+        check_fix(main, branch, name)
+    else:
+        plan, commands = handoff(main, branch, name, number)
     print(f'--> verifying {name} in {path}', flush=True)
     if subprocess.run([sys.executable, 'tools/verify.py'], cwd=path).returncode:
-        raise PhaseError('verification failed in the phase worktree; nothing was merged.')
-    run_acceptance(plan, commands, path)
+        raise PhaseError(f'verification failed in the {kind} worktree; nothing was merged.')
+    if plan:
+        run_acceptance(plan, commands, path)
     if snapshot(main, branch, name) != before or not clean(path) or not clean(main, untracked=False):
         raise PhaseError(f'{main} or {path} changed during verification; inspect the changes, then finish again. '
                          'Nothing was merged.')
@@ -277,20 +315,23 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     begin = commands.add_parser('start')
     begin.add_argument('slug')
-    begin.add_argument('--loop', action='store_true', help='scaffold a ledger for the active plan')
+    kind = begin.add_mutually_exclusive_group()
+    kind.add_argument('--loop', action='store_true', help='scaffold a ledger for the active plan')
+    kind.add_argument('--fix', action='store_true', help='a small correction that leaves plan, rules and invariants alone')
     commands.add_parser('status')
     end = commands.add_parser('finish')
     end.add_argument('summary')
+    end.add_argument('--fix', action='store_true', help='finish the fix worktree instead of the phase')
     end.add_argument('--keep', action='store_true', help='keep the worktree and branch after merging')
     args = parser.parse_args(argv)
     cwd = Path.cwd()
     try:
         if args.command == 'start':
-            start(args.slug, cwd, args.loop)
+            start(args.slug, cwd, args.loop, args.fix)
         elif args.command == 'status':
             status(cwd)
         else:
-            finish(args.summary, cwd, args.keep)
+            finish(args.summary, cwd, args.keep, args.fix)
     except PhaseError as error:
         print(f'[phase] {error}', file=sys.stderr)
         return 1

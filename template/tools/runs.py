@@ -1,6 +1,7 @@
 """Runtime records live on an orphan `runs` branch, checked out as the `runs/` worktree of the main worktree.
 
-  python tools/runs.py setup                     idempotent: hooks, main branch, runs branch + worktree, push refspecs
+  python tools/runs.py setup                     idempotent: hooks, main branch, runs branch + worktree, push refspecs;
+                                                 refuses to disable existing hooks without --replace-hooks
   python tools/runs.py record <id> "<summary>"   stamp runs/<id>/run.json with the pipeline commit, commit on runs
   python tools/runs.py status                    show the runs worktree and unpushed records
 
@@ -9,6 +10,7 @@ The main branch never contains runtime records, and the two branches never share
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 import re
 import subprocess
 import sys
@@ -90,16 +92,49 @@ def ensure_ignored(main):
                     encoding='utf-8', newline='\n')
     return True
 
-def setup(cwd):
+def hook_files(folder):
+    """Content of every hook that Git would run; without the executable bit it runs none on Unix."""
+    if not folder.is_dir():
+        return {}
+    return {p.name: p.read_bytes() for p in folder.iterdir()
+            if p.is_file() and p.suffix != '.sample' and os.access(p, os.X_OK)}
+
+def existing_hooks(main):
+    """Hooks that would stop running once core.hooksPath points at .githooks."""
+    configured = guard.config('core.hooksPath', main)
+    if configured:
+        # Git resolves a relative path from each worktree's own root.
+        folders = {Path(tree, Path(configured).expanduser()).resolve() for tree, _ in worktrees(main)}
+    else:
+        folders = {Path(main, git('rev-parse', '--git-path', 'hooks', cwd=main)).resolve()}
+    ours = (main / '.githooks').resolve()
+    kept = hook_files(ours)
+    return sorted(str(folder / name) for folder in folders - {ours}
+                  for name, content in hook_files(folder).items() if kept.get(name) != content)
+
+def setup_blockers(main, replace_hooks=False):
+    """Everything that must be settled before setup may change the repository."""
+    found = []
+    if not (guard.config('harness.mainBranch', main) or guard.current_branch(main)):
+        found.append('main worktree is detached; check out the main branch first.')
+    target = main / guard.RUNS_DIR
+    if runs_worktree(main) is None and target.exists() and (not target.is_dir() or any(target.iterdir())):
+        found.append(f'{target} exists and is not an empty directory; move it away, then rerun setup.')
+    hooks = [] if replace_hooks else existing_hooks(main)
+    if hooks:
+        found.append(f'setup would disable existing hooks: {", ".join(hooks)}. Call them from .githooks/ or drop them, '
+                     'then, with the user\'s approval, rerun with --replace-hooks.')
+    return found
+
+def setup(cwd, replace_hooks=False):
     main = main_worktree(cwd)
     # Refuse before the first change, so a failed setup leaves the repository as it was.
+    blockers = setup_blockers(main, replace_hooks)
+    if blockers:
+        raise RunsError('\n'.join(blockers))
     main_branch = guard.config('harness.mainBranch', main) or guard.current_branch(main)
-    if not main_branch:
-        raise RunsError('main worktree is detached; check out the main branch first.')
     target = main / guard.RUNS_DIR
     current = runs_worktree(main)
-    if current is None and target.exists() and (not target.is_dir() or any(target.iterdir())):
-        raise RunsError(f'{target} exists and is not an empty directory; move it away, then rerun setup.')
     git('config', '--local', 'core.hooksPath', (main / '.githooks').as_posix(), cwd=main)
     print(f'hooks: {main / ".githooks"}')
     git('config', '--local', 'harness.mainBranch', main_branch, cwd=main)
@@ -180,7 +215,8 @@ def main(argv=None):
             pass
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
-    commands.add_parser('setup')
+    commands.add_parser('setup').add_argument('--replace-hooks', action='store_true',
+                                              help='let .githooks replace existing Git hooks')
     rec = commands.add_parser('record')
     rec.add_argument('run_id')
     rec.add_argument('summary')
@@ -189,7 +225,7 @@ def main(argv=None):
     cwd = Path.cwd()
     try:
         if args.command == 'setup':
-            setup(cwd)
+            setup(cwd, args.replace_hooks)
         elif args.command == 'record':
             record(args.run_id, args.summary, cwd)
         else:

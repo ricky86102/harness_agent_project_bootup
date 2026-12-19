@@ -10,18 +10,17 @@ Load other documents only when triggered; never in bulk.
 | change files, manage a phase or produce runtime output | [Work Modes](docs/work-modes.md) |
 | plan, hand off a phase or update the roadmap | [Planning Policy](docs/exec-plans/README.md) |
 | edit `AGENTS.md`, `ARCHITECTURE.md` or `docs/` | [Documentation Policy](docs/documentation-policy.md) |
-| plan or work autonomously (`/goal`, unattended, batch, loop) | [Autonomous Mode](docs/autonomous-mode.md), [Planning Policy](docs/exec-plans/README.md), [Loop Mode](docs/loop-mode.md) |
+| plan or work autonomously without a ledger (`/goal`, unattended, batch) | [Autonomous Mode](docs/autonomous-mode.md), [Planning Policy](docs/exec-plans/README.md) |
+| plan, approve or operate a loop | the row above, then [Loop Mode](docs/loop-mode.md) |
 | delegate or choose a model tier | [Model Routing](docs/model-routing.md) |
 | use a host's agents, skills or MCP tools | [Host Policies](docs/hosts/README.md) |
 | look for anything else | [Index](docs/README.md) |
 
 ## Working Rules
 
-- Use English for user communication, code, commands, and documentation.
+- Answer the user in their language; write code, commands and documentation in English.
 - The user decides product direction; ask instead of guessing. Confirmed instructions override historical records.
-- Strict architectural boundaries: `src/core` is pure business logic and must NOT depend on platform APIs, UI, networking, or external I/O.
-- UI uses responsive layout containers; NEVER hardcode screen positions or offsets.
-- Presentation only projects state snapshots; animation and rendering must NOT trigger state side-effects.
+- Keep the dependency direction, ownership and invariants in [Architecture](ARCHITECTURE.md).
 - Preserve decisions, constraints and evidence in the repository.
 - Mark work complete only when verification covers the delivered version.
 - Rerun affected checks after changes that could invalidate their results.
@@ -30,9 +29,12 @@ Load other documents only when triggered; never in bulk.
 
 - Precedence: explicit user instruction > [Roadmap](docs/exec-plans/roadmap.md) > active plan. If the plan and the roadmap disagree, stop and ask.
 - Classify every request first; if unclear, ask.
+  - **Question**: the user wants an answer, research or a review. Change no file, plan or Git state; no phase or run is needed.
+  - **Fix**: a small correction that leaves the roadmap, plans, rules, invariants and public interfaces alone.
   - **Phase**: the user explicitly advances the project (improve the pipeline, add a capability).
   - **Runtime**: the user wants routine output from the current pipeline.
   - Phase work happens only in a `phase/*` worktree (`python tools/phase.py start <slug>`) and reaches the main branch only through `python tools/phase.py finish "<summary>"`.
+  - A fix takes the same path with `--fix` on both commands, without a roadmap handoff.
   - Runtime work writes only into `runs/<id>/` (the `runs` branch worktree) and commits with `python tools/runs.py record`.
   - Runtime work never changes code, tools, docs or plans.
 - Write documents tersely: one fact per line, no filler, each rule once in its owner, edits in place. `check_docs.py` rejects violations.
@@ -55,8 +57,9 @@ Load other documents only when triggered; never in bulk.
 
 ## Commands
 
+- Where am I: `python tools/harness.py status` (`--json`); read-only
 - Full verification: `python tools/verify.py`
-- Phase: `python tools/phase.py start <slug>` / `status` / `finish "<summary>"`
+- Phase: `python tools/phase.py start <slug>` / `status` / `finish "<summary>"`; `--fix` for a fix
 - Runtime: `python tools/runs.py record <id> "<summary>"` / `status`; fresh clone: `setup`
 - Architecture check: `python tools/check_architecture.py`
 - Documentation check: `python tools/check_docs.py` (`--fix` rotates old records)

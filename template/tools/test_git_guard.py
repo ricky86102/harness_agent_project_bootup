@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +18,7 @@ import runs
 class MessageTest(unittest.TestCase):
     def test_phase_subject_passes(self):
         self.assertEqual(guard.message_errors('phase(3): add subtitle pipeline\n'), [])
+        self.assertEqual(guard.message_errors('fix: correct a typo\n'), [])
 
     def test_other_subjects_fail(self):
         for text in ('run: produce episode\n', 'feat: add thing\n', 'phase(x): bad number\n'):
@@ -34,6 +36,16 @@ class MessageTest(unittest.TestCase):
     def test_body_needs_blank_line_and_comments_ignored(self):
         self.assertTrue(guard.message_errors('phase(1): x\nbody\n'))
         self.assertEqual(guard.message_errors('# help\nphase(1): x\n# more\n'), [])
+
+class FixScopeTest(unittest.TestCase):
+    def test_rules_and_enforcement_need_a_phase(self):
+        import check_docs as docs
+        for path in (*docs.POLICIES, docs.ROADMAP, docs.UNGOVERNED, 'AGENTS.md', 'ARCHITECTURE.md', 'tools/verify.py',
+                     '.githooks/pre-commit', 'tools/loop.py'):
+            with self.subTest(path=path):
+                self.assertTrue(guard.fix_errors('fix: x', [path]))
+                self.assertEqual(guard.fix_errors('phase(1): x', [path]), [])
+        self.assertEqual(guard.fix_errors('fix: x', ['src/a.py', 'docs/guide.md', 'tools/export.py', 'tools/loopback.py', '']), [])
 
 class PathTest(unittest.TestCase):
     def test_runs_paths(self):
@@ -56,6 +68,7 @@ class AgentGuardTest(unittest.TestCase):
     def test_merge_on_main(self):
         self.assertTrue(self.reason('git merge phase/2-editor'))
         self.assertTrue(self.reason('git merge --ff-only phase/2-editor'))
+        self.assertTrue(self.reason('git merge --ff-only fix/typo'))
         self.assertIsNone(self.reason('git merge --squash phase/2-editor'))
         self.assertIsNone(self.reason('git merge --ff-only origin/main'))
         self.assertIsNone(self.reason('git merge main', branch='phase/2-editor'))
@@ -166,6 +179,47 @@ class RunsIntegrationTest(unittest.TestCase):
         self.assertEqual(staged(guard.HARNESS_FILE, '# guard'), 0)
         self.git('commit', '-qm', 'phase(1): add the harness')
         self.assertEqual(staged('app.py', 'x = 2'), 1)
+
+    def push_main(self, remote_sha):
+        line = f"refs/heads/main {self.git('rev-parse', 'main')} refs/heads/main {remote_sha}\n"
+        return subprocess.run([sys.executable, guard.__file__, 'pre-push', 'origin'], cwd=self.main, input=line,
+                              capture_output=True, text=True, encoding='utf-8')
+
+    def test_push_checks_commits_the_remote_holds_on_another_branch(self):
+        self.git('config', 'harness.mainBranch', 'main')
+        (self.main / 'AGENTS.md').write_text('a\n', encoding='utf-8')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'old history')
+        base = self.git('rev-parse', 'HEAD')
+        (self.main / 'AGENTS.md').write_text('b\n', encoding='utf-8')
+        self.git('commit', '-qam', 'fix: change the rules')
+        self.git('update-ref', 'refs/remotes/origin/backup', 'HEAD')
+        result = self.push_main(base)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('a fix must not change AGENTS.md', result.stderr)
+        self.git('config', 'harness.baseline', self.git('rev-parse', 'HEAD'))
+        self.assertEqual(self.push_main(guard.ZERO).returncode, 0)
+        self.assertIn('git fetch origin', self.push_main('1' * 40).stderr)
+
+    def test_setup_never_disables_existing_hooks_silently(self):
+        hook = self.main / '.git' / 'hooks' / 'pre-push'
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text('#!/bin/sh\n', encoding='utf-8')
+        hook.chmod(0o755)
+        before = (self.main / '.git' / 'config').read_bytes()
+        with self.assertRaisesRegex(runs.RunsError, 'pre-push.*--replace-hooks'):
+            runs.setup(self.main)
+        self.assertEqual((self.main / '.git' / 'config').read_bytes(), before)
+        runs.setup(self.main, replace_hooks=True)
+        runs.setup(self.main)  # .githooks is already in charge
+        self.git('config', 'core.hooksPath', '.husky')
+        runs.setup(self.main)  # a missing folder runs no hooks
+        self.git('config', 'core.hooksPath', '.husky')
+        (self.main / '.husky').mkdir()
+        (self.main / '.husky' / 'pre-push').write_text('#!/bin/sh\n', encoding='utf-8')
+        (self.main / '.husky' / 'pre-push').chmod(0o755)
+        with self.assertRaisesRegex(runs.RunsError, 'husky'):
+            runs.setup(self.main)
 
     def test_record_leaves_other_staged_runs_alone(self):
         runs.setup(self.main)

@@ -28,6 +28,7 @@ Owner of planning rules. `tools/check_docs.py` enforces the mechanical parts.
 - Add invalid or missing input where it can occur: the failure is visible and earlier output stays intact.
 - Tie evidence to this run: the command, its input and the output it produced. A file that already existed proves nothing.
 - Record each criterion as pass, fail, blocked or out of scope; only the user puts one out of scope.
+- For a manual criterion, record who decided, what they saw and the outcome; `finish` lists these but cannot check them.
 - A required criterion that could not run is blocked, and the phase stays unaccepted.
 
 ### Phase Handoff (one squash commit on the main branch)

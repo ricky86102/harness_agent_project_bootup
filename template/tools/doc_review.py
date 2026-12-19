@@ -63,12 +63,14 @@ def git(*args, cwd=None, check=True):
 def config(key, cwd=None):
     return (git('config', '--get', key, cwd=cwd, check=False) or '').strip()
 
-def in_scope(path):
-    return docs.is_document(path) and path != 'CLAUDE.md' and not path.startswith('docs/archive/')
+def in_scope(path, exempt=()):
+    return docs.is_governed(path, exempt) and path != 'CLAUDE.md' and not path.startswith('docs/archive/')
 
 def staged_scope(cwd=None):
     names = git('diff', '--cached', '--name-only', '--no-renames', '-z', cwd=cwd).split('\0')
-    return sorted(name for name in names if name and in_scope(name))
+    # Governed before or after this commit: neither adding nor removing an exemption can skip the review.
+    lists = [docs.ungoverned(git('show', f'{rev}:{docs.UNGOVERNED}', cwd=cwd, check=False) or '') for rev in ('HEAD', '')]
+    return sorted(name for name in names if name and any(in_scope(name, exempt) for exempt in lists))
 
 def staged_diff(paths, cwd=None):
     return git('diff', '--cached', '--no-color', '--no-renames', '--unified=3', '--', *paths, cwd=cwd)
@@ -249,7 +251,8 @@ def main():
         strict = config('harness.reviewStrict').lower() == 'true'
         print(f'[doc_review] reviewer unavailable: {error}', file=sys.stderr)
         print('[doc_review] ' + ('harness.reviewStrict=true: commit blocked.' if strict
-                                 else 'commit allowed without review; set harness.reviewStrict=true to block.'),
+                                 else 'commit allowed, but these documents are unreviewed; rerun python tools/doc_review.py before '
+                                 'the next commit of them, and report the gap.'),
               file=sys.stderr)
         return 1 if strict else 0
 

@@ -12,7 +12,7 @@ class VerifyTest(unittest.TestCase):
         output, ran = io.StringIO(), []
         with patch.object(verify, 'PRODUCT_CHECKS', checks), contextlib.redirect_stdout(output), \
                 patch.object(verify, 'run_command', lambda cmd, name: ran.append(name)):
-            verify.main()
+            verify.run_checks()
         return output.getvalue(), ran
 
     def test_missing_product_tests_are_reported(self):

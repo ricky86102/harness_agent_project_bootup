@@ -29,6 +29,23 @@ def run_command(cmd, name):
         sys.exit(res.returncode)
 
 def main():
+    import harness
+    try:
+        before = harness.fingerprint(ROOT)
+    except Exception:
+        before = None  # not a Git repository yet: nothing to tie the result to
+    result = 'fail'
+    try:
+        run_checks()
+        result = 'pass'
+    finally:
+        if before:
+            try:
+                harness.record_verification(ROOT, before, result, [name for _, name in PRODUCT_CHECKS])
+            except (OSError, harness.phase.PhaseError) as error:  # a loop sandbox write-protects Git metadata
+                print(f"[NOTICE] Result not recorded for tools/harness.py status: {error}")
+
+def run_checks():
     # 1. Documentation budget and planning invariants (working tree)
     run_command([sys.executable, "tools/check_docs.py"], "Documentation check")
     run_command([sys.executable, "tools/check_loop_plan.py"], "Loop ledger check")

@@ -57,6 +57,36 @@ class FinishTest(unittest.TestCase):
             phase.start('editor', self.main)
         self.work = Path(self.tmp.name, 'repo.worktrees', 'phase-2-editor')
 
+    def fix(self, name, text):
+        with contextlib.redirect_stdout(io.StringIO()):
+            phase.start('typo', self.main, fix=True)
+        work = Path(self.tmp.name, 'repo.worktrees', 'fix-typo')
+        self.write(work, name, text)
+        self.git('add', '.', cwd=work)
+        self.git('commit', '-qm', 'wip', cwd=work)
+        with contextlib.redirect_stdout(io.StringIO()):
+            phase.finish('correct a typo', self.main, fix=True)
+        return work
+
+    def test_fix_lands_beside_an_open_phase_without_a_handoff(self):
+        work = self.fix('src/app.py', 'x = 1\n')
+        self.assertEqual(self.git('log', '-1', '--format=%s', 'main'), 'fix: correct a typo')
+        self.assertFalse(work.exists())
+        self.assertTrue(self.work.is_dir())
+
+    def test_fix_cannot_change_direction_rules_or_invariants(self):
+        with self.assertRaisesRegex(phase.PhaseError, 'a fix must not change ARCHITECTURE.md'):
+            self.fix('ARCHITECTURE.md', 'new\n')
+        self.assertEqual(self.git('log', '--format=%s', 'main'), 'phase(1): scaffold')
+
+    def test_start_without_a_committed_roadmap_says_what_to_do(self):
+        self.git('rm', '-q', phase.ROADMAP)
+        self.git('commit', '-qm', 'phase(1): drop')
+        self.git('worktree', 'remove', str(self.work))
+        self.git('branch', '-D', 'phase/2-editor')
+        with self.assertRaisesRegex(phase.PhaseError, 'commit the harness scaffold'):
+            phase.start('next', self.main)
+
     def finish(self, acceptance, plan='completed/p2.md', number=2, bom=''):
         """Do the handoff: the finished plan sits in completed/ and the next phase is already active."""
         self.write(self.work, 'docs/exec-plans/' + plan,
@@ -137,7 +167,9 @@ class FinishTest(unittest.TestCase):
         self.assertIn('--> acceptance: ', self.finish(f'- Acceptance: `{PASS}`', bom='\ufeff'))
 
     def test_plan_without_commands_merges_with_a_notice(self):
-        self.assertIn('acceptance rests on the evidence', self.finish('- The user accepts the layout.'))
+        output = self.finish('- Acceptance: the user accepts the layout')
+        self.assertIn('acceptance rests on the evidence', output)
+        self.assertIn('manual criterion, not checked here: the user accepts the layout', output)
 
 
 if __name__ == '__main__':

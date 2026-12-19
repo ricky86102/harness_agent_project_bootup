@@ -30,6 +30,19 @@ The script will:
 
 Commit the scaffold on the main branch (the commit that adds the harness is exempt from the phase-only rule; in a repository with history, title it `phase(1): <summary>`), then start the first phase with `python tools/phase.py start <slug>`. After adding a remote, rerun `python tools/runs.py setup` and push with `git push -u origin <main> runs`. On a fresh clone, run `python tools/runs.py setup` once.
 
+#### Existing repository
+
+Preview first; `--check` writes nothing and exits non-zero when something blocks the installation:
+
+```bash
+python /path/to/harness_agent_project_bootup/bootstrap_harness.py "MyCoolApp" --check
+```
+
+- Existing files are kept. The preview lists those that differ from the template and every document that still fails the checks.
+- Existing Markdown under `docs/` keeps its own format: the first installation lists it in `docs/ungoverned.txt`.
+- The installation stops before its first write if it would disable existing Git hooks. Call them from `.githooks/`, or accept the loss with `--replace-hooks`.
+- `--profile neutral` ships an architecture for a CLI, library or service, without UI or animation layers. The default is `app`.
+
 ### 2. Instruct Your AI Agent
 
 You can now immediately instruct Codex, Cursor, Claude, or Copilot:
@@ -61,6 +74,15 @@ You can now immediately instruct Codex, Cursor, Claude, or Copilot:
   python tools/runs.py setup
   python tools/runs.py record 0047_the-raven "accept episode"
   python tools/runs.py status
+  ```
+- **Current state** (read-only; `--json` for scripts):
+  ```bash
+  python tools/harness.py status
+  ```
+- **Small correction outside the roadmap**:
+  ```bash
+  python tools/phase.py start fix-typo --fix
+  python tools/phase.py finish "correct the export label" --fix
   ```
 - **Phase workflow**:
   ```bash
@@ -153,7 +175,8 @@ While OpenAI outlined the macro principles of harness engineering, this toolkit 
    - **Plan, then trigger**: the `goal-plan` skill (Claude and Codex) walks the user through the phase plan, `Acceptance:` commands and budget before anything runs; the agent never decides scope, acceptance or budget alone. Claude Code's `/goal` evaluator is a small model that reads only the transcript; it never runs commands or reads this policy. So `python tools/goal.py [--turns N]` builds the condition from the active plan's ``Acceptance: `<command>` `` lines and `Attempt Budget: <N>`, adds `python tools/verify.py`, names the policy and heartbeat, and sets failure stops (approach budget, hard gate, turn limit). It refuses a plan with blockers, `awaiting user` status, no acceptance command, or a loop ledger.
 
 6. **Executable Architectural Boundary Checking (`check_architecture.py`)**:
-   - Scans `src/core/` for I/O, OS, process, network, persistence or UI dependencies, and `src/ui/` for hardcoded screen positions.
+   - Scans `src/core/` for I/O, OS, process, network, persistence or UI dependencies, and for imports of other layers (only `src/data`, `src/schema` and `src/models` are shared), and `src/ui/` for hardcoded screen positions. An absolute position without a fixed offset, such as a full overlay, is a `[REVIEW]` signal, not a failure.
+   - Names what it scanned. An empty source tree or an unsupported language is reported as a gap, never as a clean scan.
    - Python is checked through its AST (imports and calls such as `open()`); JS/TS, Vue, Svelte, Go, Rust, GDScript and CSS through a comment- and string-aware scanner. Prose in comments or strings that mentions `http.` or `window.` does not fail the build, while `obj.window` property access is not mistaken for the global.
    - Reports `path:line: message`, fails closed on unparsable Python, and is covered by `tools/test_check_architecture.py`. Documentation checks run separately, so the pre-commit hook no longer checks docs twice.
 
@@ -161,18 +184,18 @@ While OpenAI outlined the macro principles of harness engineering, this toolkit 
    - Bootstrap and full verification use Python 3.11+ standard library, including `tomllib` for Codex configuration tests. No `pip install` required.
 
 8. **Phase vs Runtime Work Modes (`docs/work-modes.md`)**:
-   - Every request is classified first. **Phase**: the user explicitly advances the project (for a short-video project: improve the editing workflow, add subtitle generation). **Runtime**: the user wants routine output from the current pipeline (produce one video). Ambiguous requests are asked about, never silently promoted.
+   - Every request is classified first. **Question**: an answer, research or a review; it changes nothing and starts no workflow. **Fix**: a small correction in its own worktree, squash-merged as `fix: <summary>` without a roadmap handoff; it cannot change rules, plans, policies or harness tools, and may run beside a phase. **Phase**: the user explicitly advances the project (for a short-video project: improve the editing workflow, add subtitle generation). **Runtime**: the user wants routine output from the current pipeline (produce one video). Ambiguous requests are asked about, never silently promoted.
    - **Phase work runs in its own git worktree.** `python tools/phase.py start <slug>` creates `phase/<N>-<slug>` in a sibling directory (`<repo>.worktrees/`), where N is the roadmap `Current Phase`; one phase at a time. Commits there are free-form.
-   - `python tools/phase.py finish "<summary>"` refuses unless the phase worktree is clean, the main branch has not moved (otherwise merge it into the phase first), and the roadmap handoff is done. It then runs `tools/verify.py` and the completed plan's `Acceptance:` commands in the worktree; a failure, a command lost in the handoff, or a branch or worktree that changed meanwhile merges nothing. Otherwise it squash-merges, commits `phase(<N>): <summary>`, and removes the worktree and branch. The main branch history stays one commit per phase.
+   - `python tools/phase.py finish "<summary>"` refuses unless the phase worktree is clean, the main branch has not moved (otherwise merge it into the phase first), and the roadmap handoff is done. It then runs `tools/verify.py` and the completed plan's `Acceptance:` commands in the worktree; a failure, a command lost in the handoff, or a branch or worktree that changed meanwhile merges nothing. Otherwise it squash-merges, commits `phase(<N>): <summary>`, and removes the worktree and branch. The main branch history stays one commit per phase or fix. Acceptance criteria without a command are listed as manual: `finish` cannot check them.
    - **Runtime records live on an orphan `runs` branch**, checked out as the `runs/` worktree inside the main worktree (the main branch ignores `runs/`). The two branches share no history, so main-branch updates never require a rebase of `runs`, and daily records never touch the main history.
-     - `python tools/runs.py setup` (run by bootstrap, and on every fresh clone) is idempotent: it points `core.hooksPath` at the main worktree's absolute `.githooks/` so the hooks also run in phase and runs worktrees, records `harness.mainBranch`, creates the orphan `runs` branch (seeded with a media-ignoring `.gitignore`) or tracks `origin/runs`, adds the `runs/` worktree, and adds `remote.origin.push` refspecs so one `git push` sends both branches.
+     - `python tools/runs.py setup` (run by bootstrap, and on every fresh clone) is idempotent and refuses to disable existing Git hooks unless `--replace-hooks` is given: it points `core.hooksPath` at the main worktree's absolute `.githooks/` so the hooks also run in phase and runs worktrees, records `harness.mainBranch`, creates the orphan `runs` branch (seeded with a media-ignoring `.gitignore`) or tracks `origin/runs`, adds the `runs/` worktree, and adds `remote.origin.push` refspecs so one `git push` sends both branches.
      - `python tools/runs.py record <id> "<summary>"` stamps `runs/<id>/run.json` with the pipeline commit (`pipeline`, `pipeline_dirty`, `recorded_at`) while keeping fields the pipeline wrote, then commits `run(<id>): <summary>` on `runs`. `status` shows uncommitted and unpushed records.
      - Daily flow: `git pull --ff-only` in the main worktree and `git pull --rebase` in `runs/`; run the pipeline into `runs/<id>/`; `record`; `git push` once the user approves it.
    - **Enforcement** (`tools/git_guard.py`, wired as git hooks):
-     - `pre-commit`: the main branch accepts only a phase squash merge in progress (or the commit that adds the harness), then runs docs and architecture checks; no branch except `runs` may stage `runs/`; phase and runs branches commit freely.
-     - `commit-msg`: main-branch subject `phase(<N>): <summary>` at most 72 characters, body at most 5 lines (trailers allowed), so git's verbose default squash message is rejected.
+     - `pre-commit`: the main branch accepts only a phase or fix squash merge in progress (or the commit that adds the harness), then runs docs and architecture checks; no branch except `runs` may stage `runs/`; phase and runs branches commit freely.
+     - `commit-msg`: main-branch subject `phase(<N>): <summary>` or `fix: <summary>` at most 72 characters, body at most 5 lines (trailers allowed), so git's verbose default squash message is rejected. A `fix:` commit may not touch the paths in `FIX_PROTECTED` (rules, plans, policies, hooks and harness tools); `pre-push` checks this again.
      - `pre-merge-commit`: no merge commits on the main branch.
-     - `pre-push`: catches what local hooks cannot see, such as a fast-forward merge of a phase branch: merge commits and non-phase commits pushed to the main branch are refused, and so is any shared history between the main and `runs` branches. History before bootstrap (`harness.baseline`) is exempt.
+     - `pre-push`: catches what local hooks cannot see, such as a fast-forward merge of a phase branch: merge commits and commits that are neither a phase nor a fix are refused on the main branch, and so is any shared history between the main and `runs` branches. History before bootstrap (`harness.baseline`) is exempt. If the remote main branch has commits that are missing locally, it asks for `git fetch` first.
      - `tools/agent_guard.py` (Claude Code PreToolUse hook) blocks `--no-verify`, `git commit -n`, `core.hooksPath` changes, `update-ref`, force pushes, `--allow-unrelated-histories`, double-force `git clean`, switching branches inside the `runs/` worktree, and non-squash `git merge` on the main branch.
    - **Limits**: local hooks are guardrails, not security; anyone with shell access can still bypass them. For hard enforcement, protect the main branch on the server (squash merge only, linear history, required checks).
 
@@ -221,7 +244,7 @@ While OpenAI outlined the macro principles of harness engineering, this toolkit 
 
 ## Repository Files
 
-- **[`bootstrap_harness.py`](bootstrap_harness.py)**: The generator. It copies `template/` into the current directory, sets up git, and runs the initial verification.
+- **[`bootstrap_harness.py`](bootstrap_harness.py)**: The generator. It previews (`--check`) or copies `template/`, with a profile from `profiles/`, into the current directory, sets up git, and runs the initial verification.
 - **[`tests/`](tests/)**: Toolkit-only entrypoint regression tests. Run `python -m unittest discover -s tests -p "test_*.py"` from this checkout.
 - **[`template/`](template/)**: Every generated file, maintained as ordinary files at its generated path. Edit, lint and test them directly.
   - A trailing `.tmpl` is stripped on generation (`AGENTS.md.tmpl`, `CLAUDE.md.tmpl`, `.gitignore.tmpl`), so these files do not act on this toolkit repository itself.
@@ -255,15 +278,16 @@ my-project/
 │   └── agents/               # researcher-terra, implementer-sol, implementer-astra, loop-planner, loop-reviewer (TOML)
 ├── .agents/skills/            # Codex skills: doc-review, handoff, goal-plan, loop-plan
 ├── .githooks/
-│   ├── pre-commit             # Main branch: phase squash only; docs & architecture checks; LLM document review
-│   ├── commit-msg             # Main branch: concise "phase(<N>): ..." messages
+│   ├── pre-commit             # Main branch: phase or fix squash only; docs & architecture checks; LLM document review
+│   ├── commit-msg             # Main branch: concise "phase(<N>): ..." or "fix: ..." messages
 │   ├── pre-merge-commit       # Main branch: no merge commits
 │   └── pre-push               # Main branch: refuse merge / non-conforming commits
 ├── tools/
 │   ├── check_docs.py          # Enforces doc budget, planning rules & auto-rotates old logs
-│   ├── check_architecture.py  # AST / comment-aware checker for Core purity & UI boundaries
+│   ├── check_architecture.py  # AST / comment-aware checker for core purity, core imports & UI offsets; states coverage
 │   ├── git_guard.py           # Git hook logic for the phase / runtime workflow
-│   ├── phase.py               # start [--loop] / status / finish a phase worktree (verify, acceptance, squash merge)
+│   ├── harness.py             # Read-only status: Git, phase, plan, loop, last verification (--json)
+│   ├── phase.py               # start [--loop | --fix] / status / finish a phase worktree (verify, acceptance, squash merge)
 │   ├── goal.py                # Builds the /goal condition from the active plan
 │   ├── check_loop_plan.py     # Loop ledger and approval validation
 │   ├── loop.py                # Loop driver: plan / adopt / approve / run / resume / status / report / pause / unpause / steer
@@ -286,7 +310,8 @@ my-project/
 │   ├── test_agent_budget.py   # Regression tests for model routing and step budgets
 │   ├── test_codex_config.py   # Codex definition, allowlist and built-in model consistency
 │   ├── test_goal.py           # /goal condition and plan readiness checks
-│   ├── test_phase.py          # phase.py finish: acceptance commands gate the merge
+│   ├── test_phase.py          # phase.py finish: acceptance commands gate the merge; fixes
+│   ├── test_harness.py        # status changes nothing and never calls an old verification current
 │   ├── test_verify.py         # verify.py reports product tests that are not configured
 │   ├── test_skills.py         # Skills: both hosts, policy links, no copied rules
 │   ├── test_loop*.py, test_check_loop_plan.py # Loop driver, hosts, planning, safety and ledger tests (no model calls)
