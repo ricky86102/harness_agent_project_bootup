@@ -18,6 +18,11 @@ Owner of Claude role mapping and hook enforcement. Follow [Model Routing](../mod
 - `.claude/agents/*.md` pins custom models. Opus defaults to `medium`; pass `effort: high` only for rule 3 design trade-offs.
 - `Plan` with `sonnet` may gather read-only planning input; the session model still writes and decides plans under shared rule 1.
 
+### Unattended Runs
+
+- The user pastes the `python tools/goal.py` line unchanged into a session opened in the phase worktree, in auto mode.
+- The `/goal` evaluator reads only the transcript and never runs commands, so show each acceptance command's output.
+
 ### Enforcement and Skills
 
 - `tools/agent_budget.py` checks dispatch and counts tools per `agent_id` through `.claude/settings.json` hooks.

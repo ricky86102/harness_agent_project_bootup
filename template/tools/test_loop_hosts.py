@@ -63,7 +63,8 @@ class AdapterTest(unittest.TestCase):
                             self.assertEqual(cmd[cmd.index('-m') + 1], model)
                             self.assertIn('model_reasoning_effort=' + effort, cmd)
                             for option in ('sandbox_workspace_write.network_access=false', 'web_search="disabled"',
-                                           'features.apps=false', 'features.plugins=false', 'mcp_servers.example.enabled=false'):
+                                           'features.apps=false', 'features.plugins=false', 'features.goals=false',
+                                           'mcp_servers.example.enabled=false'):
                                 self.assertIn(option, cmd)
                             schema_path = Path(cmd[cmd.index('--output-schema') + 1])
                             if not advisory:

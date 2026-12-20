@@ -36,6 +36,7 @@ class CodexDefinitionTest(unittest.TestCase):
                 for field in ('model', 'model_reasoning_effort', 'description', 'developer_instructions'):
                     self.assertIsInstance(definition.get(field), str, f'{name}: missing {field}')
                     self.assertTrue(definition[field].strip(), f'{name}: empty {field}')
+                self.assertNotEqual(definition['model_reasoning_effort'].strip().lower(), 'persistent')
 
     def test_builtins_do_not_shadow_custom_definitions(self):
         builtins = {name for name, entry in self.entries.items() if 'models' in entry}

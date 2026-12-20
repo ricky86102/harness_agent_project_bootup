@@ -90,9 +90,10 @@ You can now immediately instruct Codex, Cursor, Claude, or Copilot:
   python tools/phase.py status
   python tools/phase.py finish "add subtitle pipeline"
   ```
-- **Unattended `/goal` run** (paste the printed line into Claude Code):
+- **Unattended run** (paste the line into Claude Code, or send it to Codex in Persistent mode):
   ```bash
   python tools/goal.py --turns 30
+  python tools/goal.py --host codex --hours 8
   ```
 - **Loop phase** (from the main worktree):
   ```bash
@@ -167,12 +168,12 @@ While OpenAI outlined the macro principles of harness engineering, this toolkit 
      - **Claude Code**: `CLAUDE.md` (`@AGENTS.md`) + `.claude/settings.json` PreToolUse hook.
      - **Antigravity / Gemini**: Direct ingestion of `AGENTS.md`.
 
-5. **Autonomous Mode & `/goal` Guardrails**:
+5. **Autonomous Mode, `/goal` & Persistent Mode Guardrails**:
    - Solves the common failure modes of long-running, unattended agent loops (premature halting, infinite loops, moving goalposts, or destructive mutations).
-   - Rules in `docs/autonomous-mode.md` include: continuous execution (stop only for a gate, a blocker or a spent budget), an attempt budget (default 3 approaches), pre-registration of each approach in the active plan's Records, standardized turn heartbeats (`LOOP: attempt <k>/<N> | <state> | <metric>`), and writing `Status`/`Blockers` back into the plan when stopping short. Acceptance and the phase handoff happen after the run, by the session model; the next phase starts only on the user's approval.
+   - Rules in `docs/autonomous-mode.md` include: continuous execution (stop only for a gate, a blocker or a spent budget), an attempt budget (default 3 approaches), pre-registration of each approach in the active plan's Records, standardized heartbeats at each attempt and turn end (`LOOP: attempt <k>/<N> | <state> | <metric>`), and writing `Status`/`Blockers` back into the plan when stopping short. The run ends when the session model's acceptance passes and the evidence is committed. The handoff and `phase.py finish` wait for the user's approval, so nothing merges unattended; the next phase needs its own approval.
    - Hard permission gates stay in `AGENTS.md` so they are always visible: no changes to the roadmap goal, phases or direction, no weakened acceptance criteria, no changes to core invariants, no deleted evidence, no exceeded iteration budget.
-   - Scope: unattended work **without** a loop ledger (`/goal`, batch runs). With a ledger, Loop Mode (item 12) replaces the exploration budget, pre-registration and heartbeat with ledger budgets, approval and `status`/`report`.
-   - **Plan, then trigger**: the `goal-plan` skill (Claude and Codex) walks the user through the phase plan, `Acceptance:` commands and budget before anything runs; the agent never decides scope, acceptance or budget alone. Claude Code's `/goal` evaluator is a small model that reads only the transcript; it never runs commands or reads this policy. So `python tools/goal.py [--turns N]` builds the condition from the active plan's ``Acceptance: `<command>` `` lines and `Attempt Budget: <N>`, adds `python tools/verify.py`, names the policy and heartbeat, and sets failure stops (approach budget, hard gate, turn limit). It refuses a plan with blockers, `awaiting user` status, no acceptance command, or a loop ledger.
+   - Scope: unattended work **without** a loop ledger (`/goal`, Codex Persistent mode, batch runs). With a ledger, Loop Mode (item 12) replaces the exploration budget, pre-registration and heartbeat with ledger budgets, approval and `status`/`report`.
+   - **Plan, then trigger**: the `goal-plan` skill (Claude and Codex) walks the user through the phase plan, `Acceptance:` commands and budget before anything runs; the agent never decides scope, acceptance or budget alone. Claude Code's `/goal` evaluator is a small model that reads only the transcript; it never runs commands or reads this policy. So `python tools/goal.py` builds the condition from the active plan's ``Acceptance: `<command>` `` lines and `Attempt Budget: <N>`, adds `python tools/verify.py`, names the policy and heartbeat, and sets failure stops (approach budget, hard gate, `--turns` limit). `--host codex` prints the same facts as a plain objective with an optional `--hours` limit. These limits are instructions to the model; nothing enforces them. It refuses a plan with blockers, `awaiting user` status, no acceptance command, or a loop ledger.
 
 6. **Executable Architectural Boundary Checking (`check_architecture.py`)**:
    - Scans `src/core/` for I/O, OS, process, network, persistence or UI dependencies, and for imports of other layers (only `src/data`, `src/schema` and `src/models` are shared), and `src/ui/` for hardcoded screen positions. An absolute position without a fixed offset, such as a full overlay, is a `[REVIEW]` signal, not a failure.
@@ -288,7 +289,7 @@ my-project/
 │   ├── git_guard.py           # Git hook logic for the phase / runtime workflow
 │   ├── harness.py             # Read-only status: Git, phase, plan, loop, last verification (--json)
 │   ├── phase.py               # start [--loop | --fix] / status / finish a phase worktree (verify, acceptance, squash merge)
-│   ├── goal.py                # Builds the /goal condition from the active plan
+│   ├── goal.py                # Builds the unattended start line from the active plan
 │   ├── check_loop_plan.py     # Loop ledger and approval validation
 │   ├── loop.py                # Loop driver: plan / adopt / approve / run / resume / status / report / pause / unpause / steer
 │   ├── loop_hosts.py          # Role resolution and fresh Claude / Codex worker launches
@@ -309,7 +310,7 @@ my-project/
 │   ├── test_doc_review.py     # Regression tests for the document reviewer (fake CLI)
 │   ├── test_agent_budget.py   # Regression tests for model routing and step budgets
 │   ├── test_codex_config.py   # Codex definition, allowlist and built-in model consistency
-│   ├── test_goal.py           # /goal condition and plan readiness checks
+│   ├── test_goal.py           # Start line per host and plan readiness checks
 │   ├── test_phase.py          # phase.py finish: acceptance commands gate the merge; fixes
 │   ├── test_harness.py        # status changes nothing and never calls an old verification current
 │   ├── test_verify.py         # verify.py reports product tests that are not configured
@@ -319,7 +320,7 @@ my-project/
 ├── docs/
 │   ├── README.md              # Navigation-only document index (consult on-demand)
 │   ├── documentation-policy.md# Owner: two-section structure, budgets, rotation
-│   ├── autonomous-mode.md     # Owner: /goal and unattended execution rules
+│   ├── autonomous-mode.md     # Owner: unattended execution rules
 │   ├── work-modes.md          # Owner: phase vs runtime, worktree and squash-merge rules
 │   ├── model-routing.md       # Owner: model tiers, delegation, step budgets, reports
 │   ├── loop-mode.md           # Owner: unattended loop phases, approval, gates, end states

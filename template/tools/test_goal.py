@@ -1,5 +1,8 @@
-"""The /goal condition is built only from a ready active plan's Current State."""
+"""The start line for each host is built only from a ready active plan's Current State."""
+import contextlib
+import io
 import unittest
+from unittest.mock import patch
 
 import check_docs as docs
 import goal
@@ -20,6 +23,42 @@ class GoalTest(unittest.TestCase):
         for part in ('`python -m unittest tests.test_cut`', '`python tools/verify.py`', 'docs/autonomous-mode.md',
                      'LOOP heartbeat', '4 distinct approaches', 'after 12 turns', 'AGENTS.md'):
             self.assertIn(part, line)
+
+    def test_claude_line_is_unchanged(self):
+        self.assertEqual(goal.build(texts()), (
+            '/goal Phase 2 plan docs/exec-plans/active/p2.md is complete: the transcript shows '
+            '`python -m unittest tests.test_cut`, `python tools/verify.py` each exiting 0 on the final code. '
+            'Follow docs/autonomous-mode.md: pre-register each approach in the plan and end every turn with the LOOP heartbeat. '
+            'Stop as failed when 4 distinct approaches have failed, a hard gate in AGENTS.md needs the user, or after 30 turns.'))
+
+    def test_codex_line_has_the_same_plan_facts_and_never_finishes_the_phase(self):
+        line = goal.build(texts(), host='codex')
+        self.assertTrue(line.startswith('Complete Phase 2 plan docs/exec-plans/active/p2.md: '))
+        for part in ('`python -m unittest tests.test_cut`, `python tools/verify.py`', 'docs/autonomous-mode.md',
+                     'LOOP heartbeat', '4 distinct approaches', 'AGENTS.md', 'never run `phase.py finish` without the user'):
+            self.assertIn(part, line)
+        for part in ('/goal', 'turns', 'hours', '\n'):
+            self.assertNotIn(part, line)
+        self.assertIn('1.5 hours have passed', goal.build(texts(), host='codex', hours=1.5))
+        with self.assertRaisesRegex(goal.GoalError, 'loop'):
+            goal.build(texts(), has_ledger=True, host='codex')
+
+    def test_limits_belong_to_their_host_and_are_positive(self):
+        for host, limits, error in (('codex', {'turns': 5}, '--turns is for Claude'), ('claude', {'hours': 2}, '--hours is for Codex'),
+                                    ('claude', {'turns': 0}, 'positive'), ('codex', {'hours': 0}, 'positive'),
+                                    ('codex', {'hours': float('nan')}, 'positive'), ('codex', {'hours': float('inf')}, 'positive')):
+            with self.subTest(host=host, limits=limits), self.assertRaisesRegex(goal.GoalError, error):
+                goal.build(texts(), host=host, **limits)
+
+    def test_stdout_holds_only_the_start_line(self):
+        for args, hint in (([], False), (['--host', 'codex', '--hours', '2'], True)):
+            out, err = io.StringIO(), io.StringIO()
+            with self.subTest(args=args), patch.object(docs, 'Snapshot') as snapshot, \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                snapshot.return_value.texts = texts()
+                self.assertEqual(goal.main(args), 0)
+                self.assertEqual(len(out.getvalue().splitlines()), 1)
+                self.assertEqual('Persistent mode' in err.getvalue(), hint)
 
     def test_defaults_and_no_duplicate_verify(self):
         state = STATE.replace('- Attempt Budget: 4\n', '').replace('tests.test_cut', 'tools/verify.py')

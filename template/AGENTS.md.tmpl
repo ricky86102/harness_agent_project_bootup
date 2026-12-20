@@ -10,7 +10,7 @@ Load other documents only when triggered; never in bulk.
 | change files, manage a phase or produce runtime output | [Work Modes](docs/work-modes.md) |
 | plan, hand off a phase or update the roadmap | [Planning Policy](docs/exec-plans/README.md) |
 | edit `AGENTS.md`, `ARCHITECTURE.md` or `docs/` | [Documentation Policy](docs/documentation-policy.md) |
-| plan or work autonomously without a ledger (`/goal`, unattended, batch) | [Autonomous Mode](docs/autonomous-mode.md), [Planning Policy](docs/exec-plans/README.md) |
+| plan or run unattended work without a ledger | [Autonomous Mode](docs/autonomous-mode.md), [Planning Policy](docs/exec-plans/README.md) |
 | plan, approve or operate a loop | the row above, then [Loop Mode](docs/loop-mode.md) |
 | delegate or choose a model tier | [Model Routing](docs/model-routing.md) |
 | use a host's agents, skills or MCP tools | [Host Policies](docs/hosts/README.md) |
@@ -33,10 +33,12 @@ Load other documents only when triggered; never in bulk.
   - **Fix**: a small correction that leaves the roadmap, plans, rules, invariants and public interfaces alone.
   - **Phase**: the user explicitly advances the project (improve the pipeline, add a capability).
   - **Runtime**: the user wants routine output from the current pipeline.
-  - Phase work happens only in a `phase/*` worktree (`python tools/phase.py start <slug>`) and reaches the main branch only through `python tools/phase.py finish "<summary>"`.
-  - A fix takes the same path with `--fix` on both commands, without a roadmap handoff.
+  - Do phase work only in `phase/*` worktrees (`phase.py start`). Merge to main only via `phase.py finish`.
+  - For fixes, use `--fix` on both commands. Skip roadmap handoff.
   - Runtime work writes only into `runs/<id>/` (the `runs` branch worktree) and commits with `python tools/runs.py record`.
   - Runtime work never changes code, tools, docs or plans.
+- Host persistence grants no scope, approval or budget.
+- Continue only active, authorized work. Report other ideas.
 - Write documents tersely: one fact per line, no filler, each rule once in its owner, edits in place. `check_docs.py` rejects violations.
 - Delegate through the host's allowlist in Model Routing; acceptance never leaves the session model.
 - Never resume a plan in `docs/exec-plans/paused/` without authorization.

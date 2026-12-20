@@ -206,7 +206,7 @@ def worker_settings(cwd, evidence, records, protected, settings=None):
 
 def codex_isolation(executable, cwd, env, timeout):
     flags = [*WORKSPACE_FLAGS, '-c', 'web_search="disabled"', '-c', 'features.apps=false',
-             '-c', 'features.plugins=false', '-c', 'mcp_servers={}']
+             '-c', 'features.plugins=false', '-c', 'features.goals=false', '-c', 'mcp_servers={}']
 
     def enabled_servers():
         listing = subprocess.run([*executable, 'mcp', 'list', '--json', *flags], cwd=cwd, env=env,
