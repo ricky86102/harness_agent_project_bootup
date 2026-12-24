@@ -1,4 +1,4 @@
-"""Model routing regression tests: dispatch checks, step budgets, stuck signals, agent definitions."""
+"""Model routing regression tests: step budgets, repeat warnings, agent definitions."""
 import json
 import os
 import re
@@ -11,78 +11,56 @@ import agent_budget as budget
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = budget.load_config()
-BRIEF = 'Tier: implementer-sonnet - rule 4: spec complete, acceptance is pytest\nAdd tests for x.'
 
 def fresh():
     return budget.load_state(Path('missing-state-file.json'))
 
-class DispatchTest(unittest.TestCase):
-    def errors(self, **tool_input):
-        return budget.dispatch_errors(tool_input, CONFIG)
-
-    def test_valid_dispatch(self):
-        self.assertEqual(self.errors(subagent_type='implementer-sonnet', prompt=BRIEF), [])
-        self.assertEqual(self.errors(subagent_type='implementer-opus', effort='high',
-                                     prompt='Tier: implementer-opus — rule 3: schema change\n...'), [])
-
-    def test_rejections(self):
-        self.assertTrue(self.errors(subagent_type='fork', prompt=BRIEF))
-        self.assertTrue(self.errors(subagent_type='statusline-setup', prompt=BRIEF))
-        self.assertTrue(self.errors(subagent_type='implementer-sonnet', model='opus', prompt=BRIEF))
-        self.assertTrue(self.errors(subagent_type='implementer-sonnet', prompt='Add tests for x.'))
-        self.assertTrue(self.errors(subagent_type='implementer-opus', prompt=BRIEF))  # Tier names another agent
-
-    def test_builtin_agents_need_a_listed_model(self):
-        explore = 'Tier: Explore - rule 2: locate callers of parse()\nFind them.'
-        self.assertEqual(self.errors(subagent_type='Explore', model='haiku', prompt=explore), [])
-        self.assertTrue(self.errors(subagent_type='Explore', prompt=explore))  # would inherit the session model
-        self.assertTrue(self.errors(subagent_type='Explore', model='opus', prompt=explore))
-        general = 'Tier: general-purpose - rule 4: rename helper per spec\nDo it.'
-        self.assertEqual(self.errors(subagent_type='general-purpose', model='sonnet', prompt=general), [])
-        self.assertTrue(self.errors(subagent_type='general-purpose', model='fable', prompt=general))
-        self.assertTrue(self.errors(subagent_type='Explore', model='haiku', prompt='Find callers.'))
-
 class BudgetTest(unittest.TestCase):
     def call(self, state, tool='Bash', agent='implementer-sonnet', **tool_input):
-        return budget.pre_step(state, agent, tool, tool_input or {'command': f'echo {state["calls"]}'}, CONFIG)
+        """One allowed call; return the warnings shown after it."""
+        tool_input = tool_input or {'command': f'echo {state["calls"]}'}
+        self.assertIsNone(budget.pre_step(state, agent, tool, tool_input, CONFIG))
+        return ' '.join(budget.post_step(state, agent, CONFIG))
 
-    def test_budget_exhaustion_is_sticky(self):
+    def test_budget_warns_and_only_a_runaway_is_stopped(self):
         state, limit = fresh(), budget.budget_of('implementer-sonnet', CONFIG)
-        for _ in range(limit):
-            self.assertIsNone(self.call(state))
-        self.assertIn('budget exhausted', self.call(state))
-        self.assertIn('budget exhausted', self.call(state, tool='Read', file_path='a.py'))
+        warnings = [self.call(state) for _ in range(limit * CONFIG['hard_stop'])]
+        self.assertEqual(sum('tool calls used' in w for w in warnings), 1)
+        self.assertIn('far beyond', budget.pre_step(state, 'implementer-sonnet', 'Read', {'file_path': 'a.py'}, CONFIG))
 
-    def test_identical_call_repeated_stops(self):
+    def test_edit_and_test_cycles_are_normal_work(self):
         state = fresh()
-        for _ in range(CONFIG['repeat_limit'] - 1):
-            self.assertIsNone(self.call(state, command='pytest tests/x'))
-        self.assertIn('looping', self.call(state, command='pytest tests/x'))
-
-    def test_same_file_edits_stop(self):
+        for i in range(8):
+            self.assertEqual(self.call(state, 'Edit', file_path='a.py', old_string=str(i), new_string='x'), '')
+            self.assertNotIn('same call', self.call(state, command='pytest'))
         state = fresh()
-        for i in range(CONFIG['same_file_edits'] - 1):
-            self.assertIsNone(self.call(state, tool='Edit', file_path='a.py', old_string=str(i), new_string='x'))
-        self.assertIn('going in circles', self.call(state, tool='Edit', file_path='a.py', old_string='z', new_string='x'))
+        for i in range(5):  # edits made through the shell count as changes too
+            self.call(state, command=f'sed -i s/{i}/x/ a.py')
+            self.assertNotIn('same call', self.call(state, command='pytest'))
 
-    def test_subagents_do_not_delegate(self):
-        self.assertIn('do not delegate', self.call(fresh(), tool='Agent', subagent_type='researcher-haiku'))
+    def test_repeating_a_call_without_a_change_warns(self):
+        state, seen = fresh(), []
+        for i in range(CONFIG['repeat_limit']):
+            seen.append(self.call(state, command='pytest'))
+            self.call(state, 'Read', file_path=f'{i}.py')
+        self.assertEqual(['same call' in w for w in seen], [False] * (CONFIG['repeat_limit'] - 1) + [True])
 
-    def test_reads_do_not_count_as_edits(self):
+    def test_listed_roles_do_not_delegate(self):
+        call = ('Agent', {'subagent_type': 'researcher-haiku'}, CONFIG)
+        self.assertIn('does not delegate', budget.pre_step(fresh(), 'implementer-sonnet', *call))
+        self.assertIsNone(budget.pre_step(fresh(), 'fork', *call))
+
+    def test_unlisted_agents_have_no_budget(self):
         state = fresh()
-        self.call(state, tool='Read', file_path='a.py')
-        self.assertEqual(state['edits'], {})
-        self.assertEqual(state['read_streak'], 1)
+        state['calls'], state['read_streak'] = 500, 99
+        self.assertEqual(self.call(state, agent='fork'), '')
 
-    def test_warnings_fire_once(self):
-        state = fresh()
-        state['calls'] = budget.budget_of('implementer-sonnet', CONFIG)
-        state['read_streak'] = CONFIG['read_streak']
-        self.assertEqual(len(budget.post_step(state, 'implementer-sonnet', CONFIG)), 2)
-        self.assertEqual(budget.post_step(state, 'implementer-sonnet', CONFIG), [])
-        haiku = fresh()
-        haiku['read_streak'] = 99
-        self.assertEqual(budget.post_step(haiku, 'researcher-haiku', CONFIG), [])
+    def test_read_streak_warns_once_and_spares_read_only_roles(self):
+        for agent, count in (('implementer-sonnet', 1), ('researcher-haiku', 0)):
+            state = fresh()
+            state['read_streak'] = CONFIG['read_streak']
+            warnings = self.call(state, 'Read', agent, file_path='a') + self.call(state, 'Read', agent, file_path='b')
+            self.assertEqual(warnings.count('read-only calls'), count)
 
 class HookProcessTest(unittest.TestCase):
     """Run the hook as Claude Code does: JSON payload on stdin, exit 2 to block."""
@@ -92,13 +70,13 @@ class HookProcessTest(unittest.TestCase):
         return subprocess.run([sys.executable, str(Path(budget.__file__)), mode], input=json.dumps(payload),
                               capture_output=True, text=True, env=env)
 
-    def test_main_session_dispatch_and_subagent_budget(self):
+    def test_dispatch_is_free_and_a_runaway_subagent_is_stopped(self):
         with tempfile.TemporaryDirectory() as tmp:
-            bad = {'tool_name': 'Agent', 'tool_input': {'subagent_type': 'general-purpose', 'prompt': 'x'}}  # no model
-            self.assertEqual(self.run_hook('pre', bad, tmp).returncode, 2)
-            self.assertEqual(self.run_hook('pre', {'tool_name': 'Bash', 'tool_input': {}}, tmp).returncode, 0)
+            for agent in ('general-purpose', 'fork', 'some-plugin:reviewer'):
+                dispatch = {'tool_name': 'Agent', 'tool_input': {'subagent_type': agent, 'prompt': 'x'}}
+                self.assertEqual(self.run_hook('pre', dispatch, tmp).returncode, 0)
             sub = {'session_id': 's1', 'agent_id': 'a1', 'agent_type': 'researcher-haiku', 'tool_name': 'Grep'}
-            limit = budget.budget_of('researcher-haiku', CONFIG)
+            limit = budget.budget_of('researcher-haiku', CONFIG) * CONFIG['hard_stop']
             codes = [self.run_hook('pre', dict(sub, tool_input={'pattern': f'p{i}'}), tmp).returncode
                      for i in range(limit + 1)]
             self.assertEqual(codes, [0] * limit + [2])
@@ -117,7 +95,8 @@ class DefinitionTest(unittest.TestCase):
         for name, limits in self.project_tiers().items():
             meta, text = self.frontmatter(name)
             self.assertEqual(meta['name'].strip(), name)
-            self.assertGreater(int(meta['maxTurns']), limits['tool_calls'], 'maxTurns is the backstop behind the budget')
+            self.assertGreater(int(meta['maxTurns']), limits['tool_calls'] * CONFIG['hard_stop'],
+                               'the hook stops a runaway first, so the agent can still report')
             if name in ('loop-planner', 'loop-reviewer'):
                 self.assertTrue(limits.get('read_only'))
                 self.assertEqual(meta['effort'].strip(), 'high')

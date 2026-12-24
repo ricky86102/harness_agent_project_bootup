@@ -65,6 +65,28 @@ class AgentGuardTest(unittest.TestCase):
                         'git config harness.reviewStrict false', 'git config --unset harness.reviewer'):
             self.assertTrue(self.reason(command), command)
 
+    def test_bypass_is_found_inside_a_larger_command(self):
+        for command in ('echo hi && git commit --no-verify', 'bash -c "git commit --no-verify"', 'x=$(git update-ref a b)',
+                        'echo "$(git update-ref a b)"', 'git commit \\\n -m x \\\n --no-verify', 'git commit `\n -m x `\n -n',
+                        'bash <<EOF\ngit push --force\nEOF', "git commit -F - <<'E'\nit's\nE\ngit push -f", "# don't\ngit push -f",
+                        'sudo git push origin +main', 'git -c core.hookspath= commit', 'if true; then git push -f; fi',
+                        r'"C:\Program Files\Git\bin\git.exe" push -f'):
+            self.assertTrue(self.reason(command), command)
+
+    def test_text_and_queries_about_git_are_not_a_bypass(self):
+        for command in ('git config --get core.hooksPath', 'git config core.hooksPath', 'git log --grep="core.hooksPath"',
+                        'git commit -m "docs: explain --no-verify"', 'git commit -m "feat: add -n flag"', 'git grep update-ref',
+                        'grep -rn "harness.reviewer" .git/config', 'git log --grep "merge conflict"', 'git push -n origin main',
+                        "git commit -F - <<'E'\nnever git push --force; it's a rule\nE",
+                        "git commit -m @'\ndon't git push --force\n'@",
+                        'git commit -m "$(cat <<\'E\'\nfix: explain git update-ref\nE\n)"'):
+            self.assertIsNone(self.reason(command), command)
+
+    def test_merge_follows_the_directory_it_runs_in(self):
+        for command in ('git -C ../work merge main', 'cd ../work && git merge main'):
+            self.assertIsNone(agent_guard.blocked_reason(command, 'main', self.PROTECTED, 'runs', lambda path: 'phase/2-x'))
+            self.assertTrue(agent_guard.blocked_reason(command, 'phase/2-x', self.PROTECTED, 'runs', lambda path: 'main'))
+
     def test_merge_on_main(self):
         self.assertTrue(self.reason('git merge phase/2-editor'))
         self.assertTrue(self.reason('git merge --ff-only phase/2-editor'))

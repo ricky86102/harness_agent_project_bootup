@@ -1,7 +1,7 @@
 """LLM cleanliness review of staged governed-document changes (run by the pre-commit hook).
 
 Nothing here is hard-coded policy:
-  - scope: check_docs.is_document() (AGENTS.md, ARCHITECTURE.md, docs/ except archive/);
+  - scope: check_docs.is_document() (AGENTS.md, ARCHITECTURE.md, docs/ except archive/, the roadmap and plans);
   - rubric: Current State of docs/documentation-policy.md at HEAD (the pre-change rules);
   - owners: the AGENTS.md reading-trigger table at HEAD plus check_docs.POLICIES;
   - doc_review_prompt.md holds only the frame: role, data boundaries, output shape.
@@ -10,7 +10,7 @@ settings, so it sees only the staged document diff passed on stdin.
 
 Engine: git config harness.reviewer (claude | codex), else the agent that is committing, else the
 first CLI found. Models: harness.reviewerClaudeModel (default haiku), harness.reviewerCodexModel
-(default gpt-6-luna). Reviewer outages warn and allow the commit unless harness.reviewStrict=true.
+(default gpt-6-luna). The review is advice: findings and outages allow the commit unless harness.reviewStrict=true.
 """
 import hashlib
 import json
@@ -27,7 +27,7 @@ import check_docs as docs
 FRAME = Path(__file__).with_name('doc_review_prompt.md')
 POLICY = 'docs/documentation-policy.md'
 MAX_DIFF = 30000
-TIMEOUT = 240
+TIMEOUT = 90
 CACHE = 'harness-doc-review.json'
 CACHE_SIZE = 500
 ENGINES = ('claude', 'codex')
@@ -64,6 +64,8 @@ def config(key, cwd=None):
     return (git('config', '--get', key, cwd=cwd, check=False) or '').strip()
 
 def in_scope(path, exempt=()):
+    if path.startswith('docs/exec-plans/') and path not in docs.POLICIES:
+        return False  # working notes change with every attempt
     return docs.is_governed(path, exempt) and path != 'CLAUDE.md' and not path.startswith('docs/archive/')
 
 def staged_scope(cwd=None):
@@ -177,7 +179,7 @@ def load_cache(path):
         return []
 
 def review(cwd=None, runner=subprocess.run, env=None, which=shutil.which):
-    """Return 0 to allow the commit, 1 to block it. Raises ReviewError when the reviewer cannot run."""
+    """Return 0 when nothing was found, 1 for findings. Raises ReviewError when the reviewer cannot run."""
     env = dict(os.environ if env is None else env)
     files = staged_scope(cwd)
     if not files:
@@ -193,7 +195,7 @@ def review(cwd=None, runner=subprocess.run, env=None, which=shutil.which):
         return 0
     diff = staged_diff(files, cwd)
     if len(diff) > MAX_DIFF:
-        print(f'[doc_review] document diff has {len(diff)} characters > {MAX_DIFF}; split the commit.', file=sys.stderr)
+        print(f'[doc_review] document diff has {len(diff)} characters > {MAX_DIFF}; not reviewed. Split the commit to get a review.', file=sys.stderr)
         return 1
     prompt = build_prompt(frame, rubric_text, owners(cwd), files, diff)
     engine = select_engine(env, config('harness.reviewer', cwd), which)
@@ -231,7 +233,6 @@ def review(cwd=None, runner=subprocess.run, env=None, which=shutil.which):
         for issue in result['issues']:
             print(f'[doc_review] {issue["file"]}:{issue.get("line", "?")}: {issue["problem"]}\n'
                   f'             fix: {issue["fix"]}', file=sys.stderr)
-        print('[doc_review] Fix in place (replace, do not append), stage, and commit again.', file=sys.stderr)
         return 1
     store.parent.mkdir(parents=True, exist_ok=True)
     store.write_text(json.dumps((approved + list(keys.values()))[-CACHE_SIZE:]), encoding='utf-8')
@@ -245,10 +246,15 @@ def main():
                 stream.reconfigure(encoding='utf-8')
             except Exception:
                 pass
+    strict = config('harness.reviewStrict').lower() == 'true'
     try:
-        return review()
+        found = review()
+        if found:
+            print('[doc_review] ' + ('harness.reviewStrict=true: commit blocked. Fix in place, stage, and commit again.' if strict
+                                     else 'advice only, the commit is allowed. Fix what you agree with; report what you leave.'),
+                  file=sys.stderr)
+        return found if strict else 0
     except ReviewError as error:
-        strict = config('harness.reviewStrict').lower() == 'true'
         print(f'[doc_review] reviewer unavailable: {error}', file=sys.stderr)
         print('[doc_review] ' + ('harness.reviewStrict=true: commit blocked.' if strict
                                  else 'commit allowed, but these documents are unreviewed; rerun python tools/doc_review.py before '

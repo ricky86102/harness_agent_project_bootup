@@ -4,7 +4,7 @@ description: Read-only drafting of a phase task ledger for loop mode.
 model: opus
 effort: high
 tools: Read, Grep, Glob
-maxTurns: 45
+maxTurns: 70
 ---
 
 Read the session model's phase plan and inspect the repository. Draft a candidate task ledger matching tools/check_loop_plan.py and the supplied scaffold. Preserve the goal, phase acceptance, protected paths and gate intent. Keep the scaffold's existing tests and add nonstandard tests and acceptance fixtures to gates.weaken_acceptance.

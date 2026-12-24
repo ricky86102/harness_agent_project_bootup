@@ -8,11 +8,11 @@ Owner of shared tier, escalation and budget rules. Resolve roles through the act
 
 - The session model owns architecture, plans, the roadmap and acceptance. It never delegates them.
 - Acceptance: rerun the verification commands and read the diff yourself. A subagent report is a claim, not evidence.
-- Subagents never delegate further.
+- Listed roles never delegate further.
 - In [Loop Mode](loop-mode.md), `loop-planner` drafts a candidate ledger and `loop-reviewer` critiques it and, if enabled, the finished run's diff. Both advise only.
 - The session model adopts the exact reviewed revision and submits it to the user for approval.
 
-### Tier Rules (first match wins)
+### Tier Guide (first match wins)
 
 1. Architecture, direction, roadmap, phase plan, or acceptance: the session model itself.
 2. Read-only work (search code, docs or the web; summarize; locate): `researcher`.
@@ -22,23 +22,23 @@ Owner of shared tier, escalation and budget rules. Resolve roles through the act
 
 ### Dispatch
 
-- Start every brief with `Tier: <actual-agent> - rule <n>: <reason>`, then the task, files and acceptance command.
-- Only dispatch agents in the host's allowlist; keep custom models fixed and explicitly select a listed, tier-matching model for built-ins.
-- Escalate `implementer-spec` after two failed attempts to `implementer-core`; escalate insufficient `researcher` findings to `implementer-spec`.
+- These rules are advice; the session model picks the agent, model and effort that fit the task, including plugin agents and forks.
+- State the task, the files and the acceptance command in the brief.
+- A built-in agent without an explicit model may inherit the session model; choose one from the host's JSON file to save cost.
+- Move work up a tier when its result falls short.
 
 ### Step Budgets
 
-- Include the host's JSON tool-call limit and stuck thresholds in the brief; apply them to custom and built-in agents alike.
-- Count each tool invocation, including calls inside batches; wrap up at `warn_at`, and report before exceeding the budget.
-- Stop on `repeat_limit` identical calls or `same_file_edits` edits to one file.
+- The host's JSON file holds the budget of each listed role. A budget is an estimate that triggers a check-in, not a quota.
+- At `warn_at`, finish if you are close; otherwise report what is left.
+- After `repeat_limit` identical calls with no change in between, change the approach or report, unless you are waiting for something.
 - At `read_streak`, implement or report the blocker; skip this nudge for read-only roles.
 - Follow the role's report format. The host policy states which limits are mechanically enforced.
 
 ### After a Report
 
-- Prefer a fresh agent with the report as its handoff; a fresh context breaks the loop.
+- Continue the same agent when it is on track; prefer a fresh one with the report as its handoff when it is stuck.
 - Otherwise narrow the scope into smaller tasks, or take over when the cause is architectural.
-- Never extend the budget of the same agent.
 
 ## Records
 

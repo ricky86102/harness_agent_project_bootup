@@ -13,7 +13,8 @@ Owner of the phase / runtime split and the engineering rules for phases and fixe
 - **Question**: the user wants an answer, research or a review. Read what you need and reply; start no phase, fix or run.
 - **Fix**: a small correction, such as a typo or a contained bug, that leaves direction, rules and public interfaces alone.
 - Inside an open phase, make a correction the phase needs in the phase itself.
-- Ambiguous, or runtime needs a pipeline change: stop and ask. Never turn runtime into phase work silently.
+- Ambiguous: take the likeliest mode, say which and continue; ask only before advancing the roadmap.
+- Runtime that needs a pipeline change: ask. Never turn runtime into phase work silently.
 
 ### Phase
 
@@ -22,6 +23,7 @@ Owner of the phase / runtime split and the engineering rules for phases and fixe
 3. If the main branch moved, run `git merge <main>` in the worktree and re-verify.
 4. Do the [Planning Policy](exec-plans/README.md) handoff, then `python tools/phase.py finish "<summary>"`.
 5. `finish` runs `tools/verify.py` and the completed plan's `Acceptance:` commands, squash-merges as one commit `phase(<N>): <summary>`, and removes the worktree and branch.
+6. `verify.py` skips the harness's own tests while harness files match the main branch; `--all` runs them.
 
 ### Fix
 

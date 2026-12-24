@@ -11,6 +11,5 @@
   },
   "warn_at": 0.8,
   "repeat_limit": 3,
-  "same_file_edits": 6,
   "read_streak": 15
 }

@@ -98,12 +98,12 @@ def build(texts, has_ledger=False, turns=None, host='claude', hours=None):
     if host == 'codex':
         limit = f', or {hours:g} hours have passed since the run started' if hours is not None else ''
         return (f'Complete Phase {phase} plan {plan}: {listed} each exit 0 on the final code. '
-                f'Follow docs/autonomous-mode.md: pre-register each approach in the plan and end every attempt with the '
-                f'LOOP heartbeat. End the run at its finish line; never run `phase.py finish` without the user. '
+                f'Follow docs/autonomous-mode.md: record each change of approach in the plan and say when an approach has '
+                f'failed. End the run at its finish line; never run `phase.py finish` without the user. '
                 f'Stop as failed when {budget} distinct approaches have failed, a hard gate in AGENTS.md needs the user{limit}.')
     return (f'/goal Phase {phase} plan {plan} is complete: the transcript shows {listed} each exiting 0 '
-            f'on the final code. Follow docs/autonomous-mode.md: pre-register each approach in the plan '
-            f'and end every turn with the LOOP heartbeat. Stop as failed when {budget} distinct approaches '
+            f'on the final code. Follow docs/autonomous-mode.md: record each change of approach in the plan '
+            f'and say when an approach has failed. Stop as failed when {budget} distinct approaches '
             f'have failed, a hard gate in AGENTS.md needs the user, or after {turns or DEFAULT_TURNS} turns.')
 
 

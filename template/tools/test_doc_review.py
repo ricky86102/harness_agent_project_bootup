@@ -1,10 +1,13 @@
 """Document reviewer regression tests: scope, prompt assembly, reply validation and caching (fake CLI)."""
+import contextlib
+import io
 import json
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 import check_docs as docs
 import doc_review as review
 
@@ -12,9 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ScopeTest(unittest.TestCase):
     def test_governed_documents_only(self):
-        for path in ('AGENTS.md', 'ARCHITECTURE.md', 'docs/work-modes.md', 'docs/exec-plans/active/p.md'):
+        for path in ('AGENTS.md', 'ARCHITECTURE.md', 'docs/work-modes.md', 'docs/exec-plans/README.md'):
             self.assertTrue(review.in_scope(path), path)
-        for path in ('CLAUDE.md', 'docs/archive/a.md', 'README.md', 'src/core/a.py', 'tools/doc_review_prompt.md'):
+        for path in ('CLAUDE.md', 'docs/archive/a.md', 'docs/exec-plans/active/p.md', 'docs/exec-plans/roadmap.md', 'README.md', 'src/core/a.py', 'tools/doc_review_prompt.md'):
             self.assertFalse(review.in_scope(path), path)
 
 class PromptTest(unittest.TestCase):
@@ -120,7 +123,7 @@ class ReviewFlowTest(unittest.TestCase):
         self.assertEqual(self.run_review(self.fake()), 0)
         self.assertEqual(len(self.calls), 1)
 
-    def test_fail_verdict_blocks(self):
+    def test_fail_verdict_is_reported(self):
         self.git('config', 'harness.reviewer', 'codex')
         issue = {'file': 'docs/a.md', 'line': 3, 'problem': 'vague', 'fix': 'name the command'}
         self.assertEqual(self.run_review(self.fake('fail', [issue])), 1)
@@ -130,7 +133,16 @@ class ReviewFlowTest(unittest.TestCase):
         with self.assertRaises(review.ReviewError):
             self.run_review(self.fake(returncode=2))
 
-    def test_oversized_diff_blocks_without_calling(self):
+    def test_only_strict_mode_blocks_a_commit(self):
+        def outage():
+            raise review.ReviewError('logged out')
+        for strict, code in (('', 0), ('true', 1)):
+            for outcome in (lambda: 1, outage):
+                with self.subTest(strict=strict), patch.object(review, 'config', return_value=strict), \
+                        patch.object(review, 'review', outcome), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(review.main(), code)
+
+    def test_oversized_diff_is_reported_without_calling(self):
         (self.repo / 'docs/a.md').write_text('# A\n\n' + '- x\n' * (review.MAX_DIFF // 3), encoding='utf-8')
         self.git('add', '-A')
         self.assertEqual(self.run_review(self.fake()), 1)

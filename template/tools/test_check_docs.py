@@ -1,4 +1,6 @@
 """Documentation guard regression tests."""
+import contextlib
+import io
 import subprocess
 import tempfile
 import unittest
@@ -140,7 +142,15 @@ class WritingRulesTest(unittest.TestCase):
     def test_terse_document_passes(self):
         self.assertEqual(docs.check_writing({"docs/a.md": "# A\n\n- Run `python x.py`.\n"}), [])
 
-    def test_long_line_fails(self):
+    def test_style_is_advice_and_never_an_error(self):
+        with patch.object(docs, "check_writing", return_value=["docs/a.md:3: style"] * 25), \
+                patch.object(docs, "Snapshot"), patch.object(docs, "check_docs", return_value=[]), \
+                patch("sys.argv", ["check_docs.py"]), contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(docs.main(), 0)
+        self.assertIn("[warning] docs/a.md:3: style", output.getvalue())
+        self.assertIn("5 more style warnings", output.getvalue())
+
+    def test_long_line_is_reported(self):
         errors = docs.check_writing({"docs/a.md": "# A\n\n" + "word " * 50 + "\n"})
         self.assertTrue(any("docs/a.md:3:" in e and "one fact per line" in e for e in errors))
 
@@ -148,12 +158,12 @@ class WritingRulesTest(unittest.TestCase):
         text = "# A\n\n```text\n" + "x" * 300 + "\nPlease note this.\n```\n"
         self.assertEqual(docs.check_writing({"docs/a.md": text}), [])
 
-    def test_filler_fails_unless_inline_code(self):
+    def test_filler_is_reported_unless_inline_code(self):
         errors = docs.check_writing({"AGENTS.md": "# A\n\nPlease note that tests run first.\n"})
         self.assertTrue(any('filler phrase' in e for e in errors))
         self.assertEqual(docs.check_writing({"AGENTS.md": "- Avoid `in order to`.\n"}), [])
 
-    def test_repeated_rule_across_documents_fails(self):
+    def test_repeated_rule_across_documents_is_reported(self):
         rule = "- Phase work happens only in a phase worktree and reaches the main branch through a squash merge.\n"
         errors = docs.check_writing({"AGENTS.md": rule, "docs/work-modes.md": rule})
         self.assertTrue(any("repeats" in e for e in errors))

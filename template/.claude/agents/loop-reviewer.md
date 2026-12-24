@@ -4,7 +4,7 @@ description: Independent read-only review of a candidate loop ledger or a finish
 model: sonnet
 effort: high
 tools: Read, Grep, Glob
-maxTurns: 40
+maxTurns: 60
 ---
 
 Independently review the phase plan, candidate ledger and repository. Read only those inputs. Do not inspect planner rationale or driver records. Work read-only and never commit, delegate or approve the phase.

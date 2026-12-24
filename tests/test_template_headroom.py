@@ -24,6 +24,12 @@ class TemplateHeadroomTest(unittest.TestCase):
         self.assertLessEqual(len(neutral), docs.LIMITS['ARCHITECTURE.md'] * PROJECT_SHARE)
         self.assertLessEqual(docs.required_reading(texts), docs.REQUIRED_LIMIT * PROJECT_SHARE)
 
+    def test_shipped_documents_follow_the_writing_rules(self):
+        texts = {path.relative_to(TEMPLATE).as_posix().removesuffix('.tmpl'): path.read_text(encoding='utf-8')
+                 for path in (*TEMPLATE.glob('*.md*'), *(TEMPLATE / 'docs').rglob('*.md'))}
+        self.assertIn('AGENTS.md', texts)
+        self.assertEqual(docs.check_writing(texts), [])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -70,7 +70,7 @@ def resolve_role(host, role, root=ROOT):
         budget = entry['tool_calls']
         if type(budget) is not int or budget <= 0:
             raise ValueError('invalid tool budget')
-        thresholds = {key: config[key] for key in ('warn_at', 'repeat_limit', 'same_file_edits', 'read_streak')}
+        thresholds = {key: config[key] for key in ('warn_at', 'repeat_limit', 'read_streak')}
         instructions = (body.strip() + f'\n\nLoop launch ({name}). Stop tooling at {budget} tool calls or a stuck '
                         f'threshold. Step budget settings: {json.dumps(thresholds)}.')
         if host == 'codex':

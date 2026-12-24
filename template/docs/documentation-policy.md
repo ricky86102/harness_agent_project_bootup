@@ -2,7 +2,7 @@
 
 ## Current State
 
-Owner of documentation rules. `tools/check_docs.py` enforces them.
+Owner of documentation rules. `tools/check_docs.py` enforces structure, links, planning and budgets; it reports style as warnings.
 
 ### Structure
 
@@ -16,7 +16,7 @@ Owner of documentation rules. `tools/check_docs.py` enforces them.
 
 ### Writing Rules
 
-Apply to `AGENTS.md`, `ARCHITECTURE.md` and `docs/` (not `archive/`). Checker-enforced rules are marked (checked).
+Apply to `AGENTS.md`, `ARCHITECTURE.md` and `docs/` (not `archive/`). The checker warns about rules marked (checked); warnings never block.
 
 - One fact or rule per line or bullet, at most 200 characters (checked; code blocks exempt).
 - No filler or preamble such as `please note`, `in order to`, `it is important`; the checker's `FILLER` lists them (checked; inline code exempt).
@@ -38,7 +38,7 @@ Apply to `AGENTS.md`, `ARCHITECTURE.md` and `docs/` (not `archive/`). Checker-en
 - Check: `python tools/check_docs.py`
 - Rotate old records: `python tools/check_docs.py --fix`, then review and stage both files.
 - Pre-commit (automatic): `python tools/check_docs.py --staged`, then `python tools/doc_review.py`.
-- `doc_review.py` sends a small model the staged diffs of these documents, their paths, this Current State at HEAD and the owner list.
+- `doc_review.py` sends a small model the staged diffs of these documents, except the roadmap and plans, their paths, this Current State at HEAD and the owner list.
 - It honors `harness.reviewer` only for `claude` or `codex`; otherwise it uses environment markers, then the first available CLI.
 - Before a review, confirm that the user's standing approval covers the selected provider and the content sent.
 - Fresh clone: `python tools/runs.py setup`
@@ -48,7 +48,8 @@ Apply to `AGENTS.md`, `ARCHITECTURE.md` and `docs/` (not `archive/`). Checker-en
 - `pass` and `already approved`: the staged documents are reviewed; do not rerun.
 - `no document changes`: nothing was reviewed.
 - `reviewer unavailable`: the documents are unreviewed even when the commit is allowed; say so in your report.
-- Reported issues: fix them in place, stage and rerun. After 3 failed reviews, stop and report the remaining issues.
+- Reported issues are advice from a smaller model: fix those you agree with, once, and name the rest in your report.
+- With `git config harness.reviewStrict true`, set by the user, issues and outages block the commit.
 
 ## Records
 

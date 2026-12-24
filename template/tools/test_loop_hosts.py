@@ -77,7 +77,7 @@ class AdapterTest(unittest.TestCase):
                         keys = {'loop-planner': {'candidate', 'rationale'}, 'loop-reviewer': {'verdict', 'issues'}}
                         self.assertEqual(set(schema['required']), keys.get(role, set(result())))
                         self.assertEqual(instructions, definition.instructions)
-                        for key in ('repeat_limit', 'same_file_edits', 'read_streak', 'warn_at'):
+                        for key in ('repeat_limit', 'read_streak', 'warn_at'):
                             self.assertIn(key, instructions)
                         self.assertIn(f'{definition.tool_budget} tool calls', instructions)
                         return subprocess.CompletedProcess(cmd, 0, '{}', '')

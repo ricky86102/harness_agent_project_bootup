@@ -19,16 +19,16 @@ Load other documents only when triggered; never in bulk.
 ## Working Rules
 
 - Answer the user in their language; write code, commands and documentation in English.
-- The user decides product direction; ask instead of guessing. Confirmed instructions override historical records.
+- The user decides product direction. Confirmed instructions override historical records.
+- Ask only when the answer changes direction or scope, or a wrong guess is hard to undo. Otherwise pick a default and report it.
 - Keep the dependency direction, ownership and invariants in [Architecture](ARCHITECTURE.md).
 - Preserve decisions, constraints and evidence in the repository.
 - Mark work complete only when verification covers the delivered version.
-- Rerun affected checks after changes that could invalidate their results.
 
 ## Always-On Rules
 
-- Precedence: explicit user instruction > [Roadmap](docs/exec-plans/roadmap.md) > active plan. If the plan and the roadmap disagree, stop and ask.
-- Classify every request first; if unclear, ask.
+- Precedence: explicit user instruction > [Roadmap](docs/exec-plans/roadmap.md) > active plan. If the plan and the roadmap disagree, follow the roadmap and report it.
+- Classify every request first. If unclear, take the likeliest and say so; ask before a phase.
   - **Question**: the user wants an answer, research or a review. Change no file, plan or Git state; no phase or run is needed.
   - **Fix**: a small correction that leaves the roadmap, plans, rules, invariants and public interfaces alone.
   - **Phase**: the user explicitly advances the project (improve the pipeline, add a capability).
@@ -36,11 +36,10 @@ Load other documents only when triggered; never in bulk.
   - Do phase work only in `phase/*` worktrees (`phase.py start`). Merge to main only via `phase.py finish`.
   - For fixes, use `--fix` on both commands. Skip roadmap handoff.
   - Runtime work writes only into `runs/<id>/` (the `runs` branch worktree) and commits with `python tools/runs.py record`.
-  - Runtime work never changes code, tools, docs or plans.
 - Host persistence grants no scope, approval or budget.
 - Continue only active, authorized work. Report other ideas.
-- Write documents tersely: one fact per line, no filler, each rule once in its owner, edits in place. `check_docs.py` rejects violations.
-- Delegate through the host's allowlist in Model Routing; acceptance never leaves the session model.
+- Write documents tersely: one fact per line, no filler, each rule once in its owner, edits in place.
+- Model Routing advises on delegation; acceptance never leaves the session model.
 - Never resume a plan in `docs/exec-plans/paused/` without authorization.
 - Hard permission gates for autonomous work. Halt and ask the user before:
   - changing the roadmap goal, phases or approved direction (an approved phase handoff may update phase status and `Current Phase:`);
@@ -60,9 +59,9 @@ Load other documents only when triggered; never in bulk.
 ## Commands
 
 - Where am I: `python tools/harness.py status` (`--json`); read-only
-- Full verification: `python tools/verify.py`
+- Full verification: `python tools/verify.py` (`--all`: harness tests too)
 - Phase: `python tools/phase.py start <slug>` / `status` / `finish "<summary>"`; `--fix` for a fix
 - Runtime: `python tools/runs.py record <id> "<summary>"` / `status`; fresh clone: `setup`
 - Architecture check: `python tools/check_architecture.py`
 - Documentation check: `python tools/check_docs.py` (`--fix` rotates old records)
-- Document review (also in pre-commit): `python tools/doc_review.py`
+- Document review (advice): `python tools/doc_review.py`

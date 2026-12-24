@@ -18,9 +18,8 @@ Read the [Planning Policy](exec-plans/README.md) too. Hard permission gates in [
 1. **Continuous Execution**: Do not stop for routine "what next" questions. Stop only at the finish line, a hard gate, a blocker that needs the user, or a spent budget or limit.
 2. **Exploration Budget**: An attempt is one distinct approach. Use at most the plan's `Attempt Budget:` attempts, default 3. When all fail, stop and report.
    Count attempts across turns, compactions and resumed sessions. A host deadline refresh never resets them.
-3. **Pre-Registration**: Before substantive code changes, add the approach and how it will be checked to the active plan's Records.
-4. **Heartbeat**: End every attempt and every turn with `LOOP: attempt <k>/<N> | <current_state> | <verification_metric_or_blocker>`.
-   `N` is the attempt budget. Report once when both end together.
+3. **Approach Log**: When you change approach, add to the active plan's Records why the last one failed, what comes next and how it will be checked.
+4. **Failed Attempts**: When an approach fails, say so in the transcript with its number and evidence. Other status notes are optional.
 5. **Stopping Short**: On a gate, blocker, spent budget or limit, write the state into the plan's `Status:`, `Next Step:` and `Blockers:` and commit.
    `goal.py` then refuses a rerun until the user settles it.
 6. **Safe Work First**: Before stopping for an answer, finish the work that does not depend on it.

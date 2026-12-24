@@ -21,21 +21,21 @@ class GoalTest(unittest.TestCase):
         line = goal.build(texts(), turns=12)
         self.assertTrue(line.startswith('/goal Phase 2 plan docs/exec-plans/active/p2.md is complete'))
         for part in ('`python -m unittest tests.test_cut`', '`python tools/verify.py`', 'docs/autonomous-mode.md',
-                     'LOOP heartbeat', '4 distinct approaches', 'after 12 turns', 'AGENTS.md'):
+                     'say when an approach has failed', '4 distinct approaches', 'after 12 turns', 'AGENTS.md'):
             self.assertIn(part, line)
 
     def test_claude_line_is_unchanged(self):
         self.assertEqual(goal.build(texts()), (
             '/goal Phase 2 plan docs/exec-plans/active/p2.md is complete: the transcript shows '
             '`python -m unittest tests.test_cut`, `python tools/verify.py` each exiting 0 on the final code. '
-            'Follow docs/autonomous-mode.md: pre-register each approach in the plan and end every turn with the LOOP heartbeat. '
+            'Follow docs/autonomous-mode.md: record each change of approach in the plan and say when an approach has failed. '
             'Stop as failed when 4 distinct approaches have failed, a hard gate in AGENTS.md needs the user, or after 30 turns.'))
 
     def test_codex_line_has_the_same_plan_facts_and_never_finishes_the_phase(self):
         line = goal.build(texts(), host='codex')
         self.assertTrue(line.startswith('Complete Phase 2 plan docs/exec-plans/active/p2.md: '))
         for part in ('`python -m unittest tests.test_cut`, `python tools/verify.py`', 'docs/autonomous-mode.md',
-                     'LOOP heartbeat', '4 distinct approaches', 'AGENTS.md', 'never run `phase.py finish` without the user'):
+                     'say when an approach has failed', '4 distinct approaches', 'AGENTS.md', 'never run `phase.py finish` without the user'):
             self.assertIn(part, line)
         for part in ('/goal', 'turns', 'hours', '\n'):
             self.assertNotIn(part, line)

@@ -178,7 +178,6 @@ def check_snapshot(snapshot, allow_rotation=False):
         errors.append('CLAUDE.md: keep the single shared entry @AGENTS.md.')
     if required_reading(texts) > REQUIRED_LIMIT:
         errors.append(f"Required reading exceeds {REQUIRED_LIMIT} characters (AGENTS, ARCHITECTURE, active plans' title and Current State).")
-    errors += check_writing(texts)
     for name, text in texts.items():
         if not is_document(name):
             continue
@@ -223,7 +222,7 @@ def prose_lines(text):
             yield number, line
 
 def check_writing(texts):
-    """Terse writing: one fact per line, no filler phrases, each long rule stated in one document only."""
+    """Terse writing, as advice: one fact per line, no filler phrases, each long rule stated in one document only."""
     errors, seen = [], {}
     for name in sorted(texts):
         if not is_document(name) or name == 'CLAUDE.md' or name.startswith('docs/archive/'):
@@ -310,6 +309,17 @@ def check_docs(root: Path, staged=False) -> list[str]:
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         return [f'Document snapshot failed: {error}']
 
+def print_advice(root, staged=False, shown=20):
+    """Style never blocks; it is reported next to the result."""
+    try:
+        found = check_writing(Snapshot(root, staged).texts)
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return  # check_docs reports an unreadable snapshot
+    for warning in found[:shown]:
+        print(f'[warning] {warning}')
+    if len(found) > shown:
+        print(f'[warning] {len(found) - shown} more style warnings')
+
 def rebase_links(text, source, destination):
     def replace(match):
         target = match[1].strip('<>')
@@ -389,6 +399,7 @@ def main():
         errors, changed = rotate_logs(ROOT) if args.fix else (check_docs(ROOT, args.staged), [])
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         errors, changed = [str(error)], []
+    print_advice(ROOT, args.staged)
     if errors:
         print('\n'.join(errors))
         return 1

@@ -1,4 +1,4 @@
-"""Cross-file consistency of Codex role definitions and the dispatch allowlist."""
+"""Cross-file consistency of Codex role definitions and the budget file."""
 import json
 from pathlib import Path
 import tomllib
@@ -49,7 +49,7 @@ class CodexDefinitionTest(unittest.TestCase):
                 entry = self.entries[name]
                 self.assertIsInstance(entry['models'], list)
                 self.assertEqual(set(entry['models']), {self.definitions[tier]['model'] for tier in tiers})
-                self.assertEqual(len(entry['models']), len(set(entry['models'])), 'Duplicate allowed model')
+                self.assertEqual(len(entry['models']), len(set(entry['models'])), 'Duplicate model')
                 for tier in tiers:
                     self.assertEqual(bool(entry.get('read_only')), bool(self.entries[tier].get('read_only')))
 
