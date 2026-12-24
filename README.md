@@ -26,7 +26,8 @@ python /path/to/harness_agent_project_bootup/bootstrap_harness.py "MyCoolApp"
 The script will:
 1. Scaffold all files and directory trees.
 2. In a repository with history, record `harness.baseline` so older commits are exempt from the pre-push rules, then run `python tools/runs.py setup`: absolute hooks path, protected main branch (`harness.mainBranch`, the current branch), orphan `runs` branch and `runs/` worktree, and push refspecs once `origin` exists.
-3. Run initial regression tests and boundary verification to guarantee green-light status.
+
+It runs no checks or tests. To verify the generated harness, run `python tools/verify.py`; its regression tests take a while.
 
 Commit the scaffold on the main branch (the commit that adds the harness is exempt from the phase-only rule; in a repository with history, title it `phase(1): <summary>`), then start the first phase with `python tools/phase.py start <slug>`. After adding a remote, rerun `python tools/runs.py setup` and push with `git push -u origin <main> runs`. On a fresh clone, run `python tools/runs.py setup` once.
 
@@ -151,7 +152,7 @@ While OpenAI outlined the macro principles of harness engineering, this toolkit 
        - the plan's opening lines declare `Roadmap: Phase <N>`;
        - `<N>` equals the roadmap's `Current Phase: <N>`, so a completed phase cannot hold the active plan;
        - the roadmap's Phase `<N>` line links to the active plan.
-     - **Initialization Exit Status**: `bootstrap_harness.py` exits non-zero when the initial verification fails, so scripted setups detect a broken scaffold.
+     - **Initialization Exit Status**: `bootstrap_harness.py` exits non-zero when the installation is blocked or Git setup fails, so scripted setups detect an incomplete scaffold.
      - **Clear Precedence Hierarchy**: Explicit User Instruction > Roadmap > Active Plan.
 
 3. **Git Index-Level Mechanical Enforcement (`--staged` Pre-Commit Guard)**:
@@ -245,7 +246,7 @@ While OpenAI outlined the macro principles of harness engineering, this toolkit 
 
 ## Repository Files
 
-- **[`bootstrap_harness.py`](bootstrap_harness.py)**: The generator. It previews (`--check`) or copies `template/`, with a profile from `profiles/`, into the current directory, sets up git, and runs the initial verification.
+- **[`bootstrap_harness.py`](bootstrap_harness.py)**: The generator. It previews (`--check`) or copies `template/`, with a profile from `profiles/`, into the current directory and sets up git. It runs no checks.
 - **[`tests/`](tests/)**: Toolkit-only entrypoint regression tests. Run `python -m unittest discover -s tests -p "test_*.py"` from this checkout.
 - **[`template/`](template/)**: Every generated file, maintained as ordinary files at its generated path. Edit, lint and test them directly.
   - A trailing `.tmpl` is stripped on generation (`AGENTS.md.tmpl`, `CLAUDE.md.tmpl`, `.gitignore.tmpl`), so these files do not act on this toolkit repository itself.

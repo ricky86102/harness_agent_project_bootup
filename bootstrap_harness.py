@@ -3,8 +3,8 @@ bootstrap_harness.py
 Universal, vendor-agnostic bootstrap script for the "Agentic Harness" development architecture.
 Supports Claude Code, OpenAI Codex, Cursor, GitHub Copilot, Windsurf, and Antigravity.
 
-Copies every file under template/ (next to this script) into the current directory, then sets up
-git hooks, the protected main branch and the runs worktree, and runs the initial verification.
+Copies every file under template/ (next to this script) into the current directory. Inside a Git repository it
+also sets up git hooks, the protected main branch and the runs worktree. It runs no checks or tests.
 A trailing `.tmpl` is stripped from template names: it keeps files such as AGENTS.md, CLAUDE.md and
 .gitignore from acting on this toolkit repository itself.
 
@@ -181,14 +181,8 @@ def bootstrap():
     else:
         print("  ! [NOTE] Directory is not a Git repo yet. After `git init`, run: python tools/runs.py setup")
 
-    # Run initial verification
-    print("\n[INFO] Running initial health and boundary verification...")
-    res = subprocess.run([sys.executable, "tools/verify.py"], cwd=root)
-    if res.returncode == 0:
-        print(f"\n[SUCCESS] Congratulations! {args.project_name} successfully initialized with Universal Agent Harness!")
-    else:
-        print("\n[WARN] Initial validation failed. Please check the logs above.")
-        sys.exit(res.returncode)
+    print(f"\n[SUCCESS] {args.project_name} initialized with Universal Agent Harness.")
+    print("[INFO] No checks were run. To verify the harness: python tools/verify.py")
 
 
 if __name__ == "__main__":

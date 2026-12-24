@@ -9,11 +9,16 @@ BOOTSTRAP = Path(__file__).resolve().parents[1] / 'bootstrap_harness.py'
 
 
 class BootstrapVerifyTest(unittest.TestCase):
+    def run_script(self, script, cwd):
+        return subprocess.run([sys.executable, str(script)], cwd=cwd, capture_output=True, text=True,
+                              encoding='utf-8', errors='replace')
+
     def test_generated_verify(self):
-        # bootstrap invokes the generated python tools/verify.py and propagates its exit code.
         with tempfile.TemporaryDirectory() as tmp:
-            result = subprocess.run([sys.executable, str(BOOTSTRAP)], cwd=tmp,
-                                    capture_output=True, text=True, encoding='utf-8', errors='replace')
+            result = self.run_script(BOOTSTRAP, tmp)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn('--> [Running]', result.stdout)  # bootstrap only scaffolds
+            result = self.run_script('tools/verify.py', tmp)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('[SUCCESS] Harness checks passed.', result.stdout)
             self.assertIn('Product tests: not configured', result.stdout)
